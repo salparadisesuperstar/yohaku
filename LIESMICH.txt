@@ -1,0 +1,41 @@
+YOHAKU 余白 – dein Bücherregal fürs iPhone
+==========================================
+
+Yohaku ist eine Web-App (PWA). Sie braucht einmalig eine Adresse im Netz (https),
+danach legst du sie auf den Home-Bildschirm und nutzt sie wie eine normale App – auch offline.
+Deine Daten liegen nur auf deinem iPhone (nicht auf dem Server).
+
+1) VERÖFFENTLICHEN (einmalig, kostenlos) – z. B. mit GitHub Pages
+   - Auf github.com ein kostenloses Konto anlegen.
+   - Neues Repository anlegen, z. B. "yohaku" (Public).
+   - "Add file" → "Upload files" → ALLE Dateien aus diesem Ordner hochladen
+     (keine Unterordner nötig) → "Commit changes".
+   - Settings → Pages → Source: "Deploy from a branch", Branch "main", Ordner "/ (root)" → Save.
+   - Nach 1–2 Minuten ist die App erreichbar unter: https://DEINNAME.github.io/yohaku/
+   Alternative: Netlify (app.netlify.com/drop) – den Ordner per Drag & Drop am Computer hochladen.
+
+2) AUF DEN HOME-BILDSCHIRM
+   - Adresse in Safari öffnen → Teilen → "Zum Home-Bildschirm" → Hinzufügen.
+   - Ab jetzt immer über das Yohaku-Icon starten (Daten der Home-Bildschirm-App
+     sind von Safari getrennt).
+
+3) BESTAND IMPORTIEREN
+   - Mehr → "Bestand importieren (CSV)". Spaltennamen werden automatisch erkannt
+     (siehe CSV-Vorlage.csv; Goodreads-Exporte funktionieren auch).
+   - Haken "Fehlende Cover & Daten ergänzen" lädt Cover und Daten per ISBN nach.
+
+4) ZITATE IMPORTIEREN
+   - Zitate → Pfeil-Symbol oben (oder Mehr → "Zitate importieren").
+   - Text einfügen oder .txt/.md/.csv wählen. Ein Zitat pro Absatz, Quelle in die letzte Zeile,
+     z. B. "— Autor, Buchtitel, S. 12". Bücher aus deinem Regal werden automatisch zugeordnet.
+
+5) WICHTIG: BACKUP
+   - Mehr → "Komplettes Backup sichern" → in iCloud Drive speichern. Ab und zu wiederholen.
+
+Hinweise
+   - Buchdaten & Cover: Google Books und Open Library.
+   - Texterkennung für Zitate läuft komplett auf dem iPhone (Tesseract, Deutsch + Englisch).
+     Optional genauer mit eigenem Anthropic-API-Schlüssel (Mehr → KI-Zitathilfe).
+   - Enthaltene Bibliotheken: ZXing (Barcode, Apache-2.0), Tesseract.js (OCR, Apache-2.0).
+   - Schriften (SIL Open Font License): Jost, EB Garamond, Zen Kaku Gothic New; Stempel aus Shippori Mincho und Yuji Syuku.
+   - Die roten Stempel: 読 gelesen · 極 5 Sterne · 愛 Lieblingsbuch · 今 lese gerade · 貸 verliehen · 望 Wunschliste · 止 abgebrochen. 余白 (yohaku) bedeutet „leerer Raum“, auch: Rand einer Seite.
