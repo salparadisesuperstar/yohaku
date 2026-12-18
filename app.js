@@ -14,7 +14,7 @@ const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u030
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const main = $('#main');
 
-const APP_VERSION = '1.2';
+const APP_VERSION = '1.4';
 const STATUS = { ungelesen: 'Ungelesen', lese: 'Lese gerade', gelesen: 'Gelesen', abgebrochen: 'Abgebrochen', wunsch: 'Wunschliste' };
 const SPINES = ['#23324d', '#3d4a3b', '#6b4a2e', '#7c3a2d', '#2e2b29', '#4b5c74', '#8a6d3b', '#33506b', '#5d6b52', '#6e5a4c'];
 
@@ -216,40 +216,85 @@ async function fetchJ(url, ms = 9000) {
   const c = new AbortController(); const t = setTimeout(() => c.abort(), ms);
   try { const r = await fetch(url, { signal: c.signal }); if (!r.ok) throw new Error(r.status); return await r.json(); } finally { clearTimeout(t); }
 }
+let googleOff = 0, netFails = 0;
+async function gFetch(url) {  // Google Books: bei Sperre (429/403) 15 Minuten aussetzen
+  if (Date.now() < googleOff) return null;
+  try { const j = await fetchJ(url); netFails = 0; return j; }
+  catch (e) { if (/^(429|403)$/.test(e.message)) googleOff = Date.now() + 15 * 60e3; else netFails++; return null; }
+}
+async function olFetch(url) {
+  try { const j = await fetchJ(url, 12000); netFails = 0; return j; } catch (e) { netFails++; return null; }
+}
 function imgOk(url, ms = 7000) {
   return new Promise(res => { const im = new Image(); const t = setTimeout(() => res(false), ms); im.onload = () => { clearTimeout(t); res(im.naturalWidth > 10); }; im.onerror = () => { clearTimeout(t); res(false); }; im.src = url; });
 }
+/* Deutsche Nationalbibliothek (SRU, MARC21) – kennt praktisch jedes deutschsprachige Buch */
+const GENRE_SUB = /^(ein |eine )?(roman|erzählung(en)?|novelle|thriller|krimi(nalroman)?|gedichte|geschichten|stories|essays?|kurzgeschichten|biographie|biografie)$/i;
+const withSub = (t, sub) => (t || '') + (sub && !GENRE_SUB.test(sub.trim()) && sub.length < 60 ? ': ' + sub : '');
+const dnbCover = isbn => `https://portal.dnb.de/opac/mvb/cover?isbn=${isbn}`;
+async function dnbFetch(query, max = 5) {
+  const url = `https://services.dnb.de/sru/dnb?version=1.1&operation=searchRetrieve&recordSchema=MARC21-xml&maximumRecords=${max}&query=${encodeURIComponent(query)}`;
+  const c = new AbortController(); const t = setTimeout(() => c.abort(), 12000);
+  try {
+    const r = await fetch(url, { signal: c.signal }); if (!r.ok) throw new Error(r.status);
+    const xml = new DOMParser().parseFromString(await r.text(), 'text/xml'); netFails = 0;
+    return [...xml.getElementsByTagNameNS('*', 'record')].filter(rec => rec.getElementsByTagNameNS('*', 'datafield').length).map(rec => {
+      const f = (tag, code) => { for (const d of rec.getElementsByTagNameNS('*', 'datafield')) if (d.getAttribute('tag') === tag) for (const s of d.getElementsByTagNameNS('*', 'subfield')) if (s.getAttribute('code') === code) return s.textContent.trim(); return ''; };
+      const all = (tag, code) => [...rec.getElementsByTagNameNS('*', 'datafield')].filter(d => d.getAttribute('tag') === tag).flatMap(d => [...d.getElementsByTagNameNS('*', 'subfield')].filter(s => s.getAttribute('code') === code).map(s => s.textContent));
+      const turn = n => n.includes(',') ? n.split(',').map(x => x.trim()).reverse().join(' ') : n;
+      const clean = s => s.replace(/\s*[\/:;,=.]\s*$/, '').replace(/[¬\u0098\u009c]/g, '').trim();
+      const isbns = all('020', 'a').concat(all('020', '9')).map(toIsbn13).filter(Boolean);
+      const sub = clean(f('245', 'b'));
+      return { src: 'd', title: withSub(clean(f('245', 'a')), sub), authors: turn(clean(f('100', 'a'))), isbn: isbns[0] || '', lang: 'de',
+        publisher: clean(f('264', 'b') || f('260', 'b')), year: (f('264', 'c') || f('260', 'c')).match(/\d{4}/)?.[0] || '', pages: (f('300', 'a').match(/(\d+)\s*(S\.|Seiten)/) || [])[1] || '' };
+    });
+  } catch (e) { netFails++; return null; } finally { clearTimeout(t); }
+}
 async function lookup(isbn) {
   let r = null;
-  try {
-    const g = await fetchJ(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`);
-    const v = g.items?.[0]?.volumeInfo;
-    if (v) r = {
-      title: (v.title || '') + (v.subtitle ? ': ' + v.subtitle : ''), author: (v.authors || []).join(', '), publisher: v.publisher || '',
-      year: (v.publishedDate || '').slice(0, 4), pages: v.pageCount || '', desc: v.description || '',
-      cover: (v.imageLinks?.thumbnail || v.imageLinks?.smallThumbnail || '').replace(/^http:/, 'https:').replace('&edge=curl', ''),
-      cats: (v.categories || []).map(normCat),
-    };
-  } catch (e) { }
-  try {
-    const o = await fetchJ(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`);
-    const d = o['ISBN:' + isbn];
+  const g = await gFetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`);
+  const v = g?.items?.[0]?.volumeInfo;
+  if (v) r = {
+    title: withSub(v.title, v.subtitle), author: (v.authors || []).join(', '), publisher: v.publisher || '',
+    year: (v.publishedDate || '').slice(0, 4), pages: v.pageCount || '', desc: v.description || '',
+    cover: (v.imageLinks?.thumbnail || v.imageLinks?.smallThumbnail || '').replace(/^http:/, 'https:').replace('&edge=curl', ''),
+    cats: (v.categories || []).map(normCat),
+  };
+  if (!r || !r.author || !r.publisher) {  // Deutsche Nationalbibliothek
+    const d = (await dnbFetch(`num=${isbn}`, 1))?.[0];
+    if (d) { r ||= {}; r.title ||= d.title; r.author ||= d.authors; r.publisher ||= d.publisher; r.year ||= d.year; r.pages ||= d.pages; }
+  }
+  if (!r || !r.author) {  // Open Library
+    const o = await olFetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`);
+    const d = o?.['ISBN:' + isbn];
     if (d) {
       r ||= {};
-      r.title ||= d.title + (d.subtitle ? ': ' + d.subtitle : '');
+      r.title ||= withSub(d.title, d.subtitle);
       r.author ||= (d.authors || []).map(a => a.name).join(', ');
       r.publisher ||= d.publishers?.[0]?.name || '';
       r.year ||= (String(d.publish_date || '').match(/\d{4}/) || [''])[0];
       r.pages ||= d.number_of_pages || '';
-      if (d.cover?.large) r.cover = d.cover.large.replace(/^http:/, 'https:');
+      if (d.cover?.large && !r.cover) r.cover = d.cover.large.replace(/^http:/, 'https:');
     }
-  } catch (e) { }
-  if (r && !r.cover) {
-    const u = `https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg?default=false`;
-    if (await imgOk(u)) r.cover = u;
+  }
+  if (!r?.cover) {  // Cover: Verlagsdatenbank über die DNB, dann Open Library
+    for (const u of [dnbCover(isbn), `https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg?default=false`]) {
+      if (await imgOk(u)) { r ||= {}; r.cover = u; break; }
+    }
   }
   if (r) r.cats ||= [];
   return r;
+}
+// Verbindungstest: welche Quellen erreicht dieses Gerät?
+async function connTest() {
+  const sh = sheet(`${head('Verbindung prüfen')}<p class="lead">Testet mit einem bekannten Buch, welche Suchdienste von diesem Gerät aus antworten.</p><ul class="qprev" id="ct"></ul>`);
+  const isbn = '9783442716975'; const rows = [];
+  const show = () => { $('#ct', sh).innerHTML = rows.map(([n, ok, d]) => `<li class="row"><span class="grow">${n}</span><b style="color:${ok === null ? 'var(--muted)' : ok ? 'var(--ai)' : 'var(--shu)'}">${ok === null ? '…' : ok ? '✓' : '✗'}</b><small style="width:9em;text-align:right">${esc(d)}</small></li>`).join(''); };
+  const test = async (name, fn) => { const i = rows.push([name, null, '']) - 1; show(); try { const d = await fn(); rows[i] = [name, true, d || 'ok']; } catch (e) { rows[i] = [name, false, String(e.message || e).slice(0, 40)]; } show(); };
+  await test('Google Books', async () => { const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`); if (!r.ok) throw new Error(r.status === 429 ? '429 gesperrt' : r.status); const j = await r.json(); return j.items ? 'Treffer' : 'kein Treffer'; });
+  await test('Deutsche Nationalbibliothek', async () => { const d = await dnbFetch(`num=${isbn}`, 1); if (!d) throw new Error('nicht erreichbar'); return d[0] ? 'Treffer' : 'kein Treffer'; });
+  await test('Open Library', async () => { const r = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json`); if (!r.ok) throw new Error(r.status); const j = await r.json(); return Object.keys(j).length ? 'Treffer' : 'kein Treffer'; });
+  await test('Cover (DNB/VLB)', async () => { if (!(await imgOk(dnbCover(isbn)))) throw new Error('kein Bild'); return 'Bild ok'; });
 }
 
 /* ---------- Sammelsuche: ISBN & Cover für vorhandene Bücher ---------- */
@@ -261,83 +306,98 @@ function titleSim(a, b) {
 const lastNameOf = a => norm((a || '').split(/[,;&]| und /)[0].trim().split(' ').pop());
 async function searchBook(title, author) {
   const ln = lastNameOf(author); const cands = [];
+  const good = () => cands.some(c => c.isbn && titleSim(title, c.title) >= .6);
   const q = encodeURIComponent(`intitle:${title.split(/[:(]/)[0].trim()}${ln ? ' inauthor:' + ln : ''}`);
   for (const lang of ['&langRestrict=de', '']) {
-    try {
-      const g = await fetchJ(`https://www.googleapis.com/books/v1/volumes?q=${q}&printType=books&maxResults=10${lang}`);
-      for (const it of g.items || []) {
-        const v = it.volumeInfo || {}; const id = (v.industryIdentifiers || []).find(x => x.type === 'ISBN_13')?.identifier || toIsbn13((v.industryIdentifiers || []).find(x => x.type === 'ISBN_10')?.identifier || '');
-        cands.push({ src: 'g', title: (v.title || '') + (v.subtitle ? ': ' + v.subtitle : ''), authors: (v.authors || []).join(', '), isbn: toIsbn13(id || '') || '', lang: v.language,
-          cover: (v.imageLinks?.thumbnail || v.imageLinks?.smallThumbnail || '').replace(/^http:/, 'https:').replace('&edge=curl', ''),
-          publisher: v.publisher || '', year: (v.publishedDate || '').slice(0, 4), pages: v.pageCount || '', desc: v.description || '' });
-      }
-    } catch (e) { if (String(e.message) === '429') throw e; }
-    if (cands.some(c => c.isbn && titleSim(title, c.title) >= .6)) break;
+    const g = await gFetch(`https://www.googleapis.com/books/v1/volumes?q=${q}&printType=books&maxResults=10${lang}`);
+    for (const it of g?.items || []) {
+      const v = it.volumeInfo || {}; const ids = v.industryIdentifiers || [];
+      const id = ids.find(x => x.type === 'ISBN_13')?.identifier || toIsbn13(ids.find(x => x.type === 'ISBN_10')?.identifier || '');
+      cands.push({ src: 'g', title: withSub(v.title, v.subtitle), authors: (v.authors || []).join(', '), isbn: toIsbn13(id || '') || '', lang: v.language,
+        cover: (v.imageLinks?.thumbnail || v.imageLinks?.smallThumbnail || '').replace(/^http:/, 'https:').replace('&edge=curl', ''),
+        publisher: v.publisher || '', year: (v.publishedDate || '').slice(0, 4), pages: v.pageCount || '', desc: v.description || '' });
+    }
+    if (!g || good()) break;
   }
-  if (!cands.some(c => c.isbn && titleSim(title, c.title) >= .6)) {
-    try {
-      const o = await fetchJ(`https://openlibrary.org/search.json?title=${encodeURIComponent(title)}${author ? '&author=' + encodeURIComponent(author) : ''}&limit=8&fields=title,author_name,isbn,cover_i,first_publish_year,publisher,number_of_pages_median,language`);
-      for (const d of o.docs || []) {
-        const isbns = (d.isbn || []).map(toIsbn13).filter(Boolean);
-        const de = (d.language || []).includes('ger');
-        cands.push({ src: 'o', title: d.title || '', authors: (d.author_name || []).join(', '), isbn: (de && isbns.find(i => i.startsWith('9783'))) || isbns[0] || '', lang: de ? 'de' : '',
-          cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : '', publisher: (d.publisher || [])[0] || '', year: d.first_publish_year || '', pages: d.number_of_pages_median || '' });
-      }
-    } catch (e) { }
+  if (!good()) {
+    const d = await dnbFetch(`tit=${title.split(/[:(]/)[0].trim().replace(/"/g, '')}${ln ? ' and per=' + ln : ''}`, 10);
+    for (const c of d || []) if (c.isbn) cands.push({ ...c, cover: '' });
   }
-  // Bewertung: Titel ähnlich, Autor passt, deutsche Ausgabe, ISBN und Cover vorhanden
+  if (!good()) {
+    const o = await olFetch(`https://openlibrary.org/search.json?title=${encodeURIComponent(title.split(/[:(]/)[0].trim())}${ln ? '&author=' + encodeURIComponent(author.split(/[,;&]/)[0].trim()) : ''}&limit=10&fields=title,author_name,isbn,cover_i,first_publish_year,publisher,number_of_pages_median,language`);
+    for (const d of o?.docs || []) {
+      const isbns = (d.isbn || []).map(toIsbn13).filter(Boolean);
+      const de = (d.language || []).includes('ger');
+      cands.push({ src: 'o', title: d.title || '', authors: (d.author_name || []).join(', '), isbn: (de && isbns.find(i => i.startsWith('9783'))) || isbns.find(i => i.startsWith('9783')) || isbns[0] || '', lang: de ? 'de' : '',
+        cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : '', publisher: (d.publisher || [])[0] || '', year: d.first_publish_year || '', pages: d.number_of_pages_median || '' });
+    }
+  }
   let best = null, bs = 0;
   for (const c of cands) {
     const ts = titleSim(title, c.title); if (ts < .5) continue;
-    const am = !ln || norm(c.authors).includes(ln); if (!am) continue;
-    const s = ts * 3 + (c.isbn ? 2 : 0) + (c.cover ? 1.5 : 0) + (c.lang === 'de' ? 1 : 0) + (c.src === 'g' ? .3 : 0);
+    if (ln && !norm(c.authors).includes(ln)) continue;
+    const s = ts * 3 + (c.isbn ? 2 : 0) + (c.cover ? 1.5 : 0) + (c.lang === 'de' ? 1 : 0) + (c.src === 'g' ? .3 : c.src === 'd' ? .2 : 0);
     if (s > bs) { bs = s; best = c; }
   }
   return best;
 }
-function enrichSheet() {
-  const noIsbn = S.books.filter(b => !b.isbn), noCover = S.books.filter(b => !b.cover);
+// Laufender Zustand – die Suche läuft weiter, auch wenn das Fenster geschlossen wird
+const E = { running: false, stop: false, n: 0, total: 0, changed: [], miss: 0, cur: '', msg: '' };
+async function runEnrich() {
   const todo = S.books.filter(b => !b.isbn || !b.cover);
-  const sh = sheet(`${head('ISBN & Cover suchen')}
-    <p class="lead">Yohaku sucht für deine Bücher online nach ISBN, Cover und fehlenden Angaben. Ausgefüllte Felder bleiben unverändert.</p>
-    <div class="stats" style="grid-template-columns:repeat(2,1fr);margin:14px 0 4px"><div class="stat"><b>${noIsbn.length}</b><span>ohne ISBN</span></div><div class="stat"><b>${noCover.length}</b><span>ohne Cover</span></div></div>
-    <p class="muted center" style="font-size:13px">Dauert etwa eine Sekunde pro Buch. Du kannst das Fenster offen lassen und zuschauen.</p>
-    <button class="btn wide" id="en_go" ${todo.length ? '' : 'disabled'}>${todo.length ? `${todo.length} Bücher durchsuchen` : 'Alles vollständig'}</button>
-    <div class="progress hidden" id="en_prog"><i></i></div><p class="center muted" id="en_stat" style="font-size:14px"></p><div id="en_res"></div>`);
-  let stop = false; S.sheet.onClose = () => { stop = true; };
-  $('#en_go', sh).onclick = async () => {
-    const btn = $('#en_go', sh); btn.textContent = 'Abbrechen'; btn.className = 'btn ghost wide'; btn.onclick = () => { stop = true; btn.disabled = true; };
-    const prog = $('#en_prog', sh), stat = $('#en_stat', sh); prog.classList.remove('hidden');
-    const changed = []; let n = 0, miss = 0;
-    for (const b of todo) {
-      if (stop) break;
-      stat.textContent = `${n + 1} / ${todo.length} · ${b.title}`;
-      const before = { isbn: b.isbn, cover: b.cover, publisher: b.publisher, year: b.year, pages: b.pages, desc: b.desc };
-      let r = null;
-      try {
-        if (b.isbn && toIsbn13(b.isbn)) r = await lookup(toIsbn13(b.isbn));
-        if (!r || (!b.isbn && !r.isbn)) { const f = await searchBook(b.title, b.author); if (f) r = { ...(r || {}), ...f }; }
-        if (r && !r.cover && r.isbn) { const x = await lookup(r.isbn); if (x?.cover) r.cover = x.cover; }
-      } catch (e) { if (String(e.message) === '429') { stat.textContent = 'Der Suchdienst bremst gerade – später nochmal versuchen.'; break; } }
-      if (r) {
-        let did = false;
-        if (!b.isbn && r.isbn) { b.isbn = r.isbn; did = true; }
-        if (!b.cover && r.cover) { b.cover = r.cover; did = true; }
-        for (const k of ['publisher', 'year', 'pages', 'desc']) if (!b[k] && r[k]) { b[k] = String(r[k]); did = true; }
-        if (did) { b.autoFilled = Date.now(); await DB.put('books', b); changed.push({ b, before }); } else miss++;
-      } else miss++;
-      n++; prog.firstElementChild.style.width = (n / todo.length * 100) + '%';
-      await sleep(350);
+  Object.assign(E, { running: true, stop: false, n: 0, total: todo.length, changed: [], miss: 0, cur: '', msg: '' }); netFails = 0; drawEnrich();
+  for (const b of todo) {
+    if (E.stop) { E.msg = 'Angehalten – du kannst später weitermachen.'; break; }
+    if (netFails >= 6) { E.msg = 'Keine Verbindung zu den Suchdiensten. Bist du online? Starte die Suche später einfach nochmal.'; break; }
+    E.cur = b.title; drawEnrich();
+    const before = { isbn: b.isbn, cover: b.cover, publisher: b.publisher, year: b.year, pages: b.pages, desc: b.desc };
+    let r = null;
+    try {
+      const own = toIsbn13(b.isbn || '');
+      if (own) r = await lookup(own);
+      if (!own || !r) { const f = await searchBook(b.title, b.author); if (f) r = { ...(r || {}), ...f }; }
+      if (r && !r.cover && (r.isbn || own)) { const x = await lookup(r.isbn || own); if (x?.cover) r.cover = x.cover; }
+    } catch (e) { }
+    let did = false;
+    if (r) {
+      if (!b.isbn && r.isbn) { b.isbn = r.isbn; did = true; }
+      if (!b.cover && r.cover) { b.cover = r.cover; did = true; }
+      for (const k of ['publisher', 'year', 'pages', 'desc']) if (!b[k] && r[k]) { b[k] = String(r[k]); did = true; }
     }
-    btn.textContent = 'Fertig'; btn.className = 'btn wide'; btn.disabled = false; btn.onclick = () => closeSheet();
-    stat.textContent = `${changed.length} Bücher ergänzt${miss ? ` · ${miss} ohne Treffer` : ''}${stop ? ' · abgebrochen' : ''}`;
-    $('#en_res', sh).innerHTML = changed.length ? `<h4 class="sh">Ergänzt – bitte kurz prüfen</h4><ul class="qprev">${changed.map((c, i) => `<li class="row" style="gap:12px">${coverHTML(c.b, ' style="width:40px"')}<span class="grow"><i>${esc(c.b.title)}</i><small>${esc(c.b.author || '')}${c.b.isbn ? ' · ISBN ' + esc(c.b.isbn) : ''}</small></span><button class="btn ghost" data-undo="${i}" style="min-height:36px;padding:4px 10px;font-size:13px">Rückgängig</button></li>`).join('')}</ul>` : '';
-    $('#en_res', sh).onclick = async e => {
-      const t = e.target.closest('[data-undo]'); if (!t) return; const c = changed[+t.dataset.undo];
-      Object.assign(c.b, c.before); delete c.b.autoFilled; await DB.put('books', c.b); t.closest('li').style.opacity = .4; t.replaceWith(Object.assign(document.createElement('small'), { textContent: 'zurückgesetzt' }));
-    };
-    refresh();
-  };
+    if (did) { b.autoFilled = Date.now(); await DB.put('books', b); E.changed.push({ b, before }); } else E.miss++;
+    E.n++; drawEnrich();
+    await sleep(Date.now() < googleOff ? 900 : 400);  // Open Library freundlich behandeln
+  }
+  E.running = false; E.cur = '';
+  if (!E.msg && googleOff > Date.now()) E.msg = 'Google Books war gesperrt, gesucht wurde bei der Nationalbibliothek und Open Library.';
+  drawEnrich(); if (!S.sheet) toast(`ISBN & Cover: ${E.changed.length} Bücher ergänzt`); if (S.view === 'books' || S.view === 'more') refresh();
+}
+function enrichSheet() {
+  const sh = sheet(`${head('ISBN & Cover suchen')}<div id="en_body"></div>`);
+  sh.addEventListener('click', async e => {
+    const t = e.target.closest('[data-en]'); if (!t) return;
+    if (t.dataset.en === 'go') runEnrich();
+    if (t.dataset.en === 'stop') { E.stop = true; t.disabled = true; t.textContent = 'Wird angehalten …'; }
+    if (t.dataset.en === 'done') closeSheet();
+    if (t.dataset.en === 'undo') {
+      const c = E.changed[+t.dataset.i]; Object.assign(c.b, c.before); delete c.b.autoFilled; await DB.put('books', c.b); c.undone = true; drawEnrich();
+    }
+  });
+  drawEnrich();
+}
+function drawEnrich() {
+  const box = S.sheet && $('#en_body', S.sheet.sh); if (!box) return;
+  const noIsbn = S.books.filter(b => !b.isbn).length, noCover = S.books.filter(b => !b.cover).length, todo = S.books.filter(b => !b.isbn || !b.cover).length;
+  const started = E.running || E.n > 0;
+  box.innerHTML = `<p class="lead">Yohaku sucht online nach ISBN, Cover und fehlenden Angaben – bei Google Books, der Deutschen Nationalbibliothek und Open Library. Ausgefüllte Felder bleiben unverändert.</p>
+    <div class="stats" style="grid-template-columns:repeat(2,1fr);margin:14px 0 8px"><div class="stat"><b>${noIsbn}</b><span>ohne ISBN</span></div><div class="stat"><b>${noCover}</b><span>ohne Cover</span></div></div>
+    ${E.running ? `<div class="progress"><i style="width:${E.total ? E.n / E.total * 100 : 0}%"></i></div>
+      <p class="center" style="font-size:14px;margin:6px 0 2px">${E.n} / ${E.total} · ${E.changed.length} ergänzt</p><p class="center muted" style="font-size:13px;margin:0 0 14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(E.cur)}</p>
+      <div class="actions"><button class="btn ghost" data-en="stop">Anhalten</button><button class="btn" data-en="done">Im Hintergrund weiter</button></div>`
+    : `${started ? `<p class="center" style="margin:4px 0">${E.changed.length} Bücher ergänzt${E.miss ? ` · ${E.miss} ohne Treffer` : ''}</p>` : ''}
+      ${E.msg ? `<p class="center muted" style="font-size:13px">${esc(E.msg)}</p>` : ''}
+      ${todo ? `<p class="muted center" style="font-size:13px">Dauert etwa 1–2 Sekunden pro Buch. Du kannst das Fenster schließen, die Suche läuft weiter.</p><button class="btn wide" data-en="go">${started ? `Weitere ${todo} Bücher durchsuchen` : `${todo} Bücher durchsuchen`}</button>` : `<button class="btn wide" data-en="done">Fertig</button>`}`}
+    ${E.changed.length ? `<h4 class="sh">Ergänzt – bitte kurz prüfen</h4><ul class="qprev">${E.changed.slice().reverse().slice(0, 60).map(c => { const i = E.changed.indexOf(c); return `<li class="row" style="gap:12px;${c.undone ? 'opacity:.4' : ''}">${coverHTML(c.b, ' style="width:40px"')}<span class="grow"><i>${esc(c.b.title)}</i><small>${esc(c.b.author || '')}${c.b.isbn ? ' · ISBN ' + esc(c.b.isbn) : ''}</small></span>${c.undone ? '<small>zurückgesetzt</small>' : `<button class="btn ghost" data-en="undo" data-i="${i}" style="min-height:36px;padding:4px 10px;font-size:13px">Rückgängig</button>`}</li>`; }).join('')}</ul>${E.changed.length > 60 ? `<p class="muted center" style="font-size:13px">… und ${E.changed.length - 60} weitere</p>` : ''}` : ''}`;
 }
 
 /* ---------- Navigation ---------- */
@@ -1243,7 +1303,7 @@ function vMore() {
     <ul class="menu">${item('import', I.up, 'Bestand importieren (CSV)', 'Aus Excel, Numbers oder Goodreads')}${item('enrich', I.search, 'ISBN & Cover suchen', `${S.books.filter(b => !b.isbn || !b.cover).length} Bücher unvollständig`)}${item('qimport', I.quote, 'Zitate importieren', 'Deine Zitatliste als Text oder CSV')}${item('export', I.down, 'Bücherliste exportieren (CSV)', 'Öffnet sich in Excel & Numbers')}
       ${item('backup', I.down, 'Komplettes Backup sichern', S.cfg.lastBackup ? `Zuletzt am ${new Date(S.cfg.lastBackup).toLocaleDateString('de-DE')}` : 'Noch nie gesichert – z. B. in iCloud Drive')}${item('restore', I.up, 'Backup wiederherstellen', '')}</ul>
     <h4 class="sh">Einstellungen</h4>
-    <ul class="menu">${item('ai', I.spark, 'KI-Zitathilfe', S.cfg.apiKey ? 'Aktiv – Claude liest deine Zitate' : 'Optional, mit eigenem API-Schlüssel')}${item('install', I.home, 'Auf den Home-Bildschirm', 'So wird Yohaku zur App')}${item('wipe', I.trash, 'Alle Daten löschen', '')}</ul>
+    <ul class="menu">${item('ai', I.spark, 'KI-Zitathilfe', S.cfg.apiKey ? 'Aktiv – Claude liest deine Zitate' : 'Optional, mit eigenem API-Schlüssel')}${item('conntest', I.spark, 'Verbindung prüfen', 'Welche Suchdienste antworten?')}${item('install', I.home, 'Auf den Home-Bildschirm', 'So wird Yohaku zur App')}${item('wipe', I.trash, 'Alle Daten löschen', '')}</ul>
     <p class="foot"><span class="seal s-yohaku"></span>Yohaku · 余白 · Version ${APP_VERSION}<br>Deine Daten bleiben auf diesem Gerät. Sichere ab und zu ein Backup.</p>`;
 }
 
@@ -1303,7 +1363,7 @@ const A = {
   listmenu: t => listMenu(t.dataset.v),
   'status-shelf': t => { S.filter = t.dataset.v; S.list = null; S.cat = null; S.q = ''; S.scroll.books = 0; go('books'); },
   opencat: t => { S.cat = t.dataset.v; S.list = null; S.filter = 'alle'; S.q = ''; S.scroll.books = 0; go('books'); },
-  import: () => importSheet(), qimport: () => quoteImportSheet(), enrich: () => enrichSheet(), export: () => S.books.length ? exportCSV() : toast('Noch keine Bücher zum Exportieren'),
+  import: () => importSheet(), qimport: () => quoteImportSheet(), enrich: () => enrichSheet(), conntest: () => connTest(), export: () => S.books.length ? exportCSV() : toast('Noch keine Bücher zum Exportieren'),
   backup: () => backup(), restore: () => restore(), ai: () => aiSheet(),
   install: () => sheet(`${head('Auf den Home-Bildschirm')}<ol style="padding-left:20px;line-height:1.8"><li>Öffne Yohaku in <b>Safari</b>.</li><li>Tippe unten auf <b>Teilen</b> (Quadrat mit Pfeil).</li><li>Wähle <b>Zum Home-Bildschirm</b> und dann <b>Hinzufügen</b>.</li></ol><p class="muted">Danach startet Yohaku bildschirmfüllend wie eine App und funktioniert auch offline. Deine Bücher bleiben auf dem iPhone gespeichert.</p>`),
   wipe: async () => {

@@ -1,6 +1,6 @@
 /* Yohaku Service Worker: offline nutzbar, Updates werden beim nächsten Start übernommen.
    Deine Daten liegen in IndexedDB und werden hier nie angefasst. */
-const V = 'yohaku-1.2';
+const V = 'yohaku-1.4';
 const CORE = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png',
   'zxing-wasm.js', 'zxing_reader.wasm', 'paper.jpg', 'paper-dark.jpg', 'indigo.jpg', 'binding.png',
   'jost.woff2', 'garamond.woff2', 'garamond-italic.woff2', 'kanji.woff2',
@@ -15,7 +15,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const r = e.request; if (r.method !== 'GET') return;
   const u = new URL(r.url);
-  if (['www.googleapis.com', 'openlibrary.org', 'api.anthropic.com'].includes(u.hostname)) return;   // Suche immer live
+  if (['www.googleapis.com', 'openlibrary.org', 'services.dnb.de', 'api.anthropic.com'].includes(u.hostname)) return;   // Suche immer live
   const own = u.origin === location.origin;
   const ocr = own && /tesseract|worker\.min|traineddata/.test(u.pathname);  // große Texterkennungs-Dateien bleiben über Updates erhalten
   e.respondWith(caches.open(ocr ? 'yohaku-ocr' : own ? V : 'yohaku-rt').then(async c => {
