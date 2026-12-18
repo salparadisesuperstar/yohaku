@@ -14,7 +14,7 @@ const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u030
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const main = $('#main');
 
-const APP_VERSION = '1.4';
+const APP_VERSION = '1.6';
 const STATUS = { ungelesen: 'Ungelesen', lese: 'Lese gerade', gelesen: 'Gelesen', abgebrochen: 'Abgebrochen', wunsch: 'Wunschliste' };
 const SPINES = ['#23324d', '#3d4a3b', '#6b4a2e', '#7c3a2d', '#2e2b29', '#4b5c74', '#8a6d3b', '#33506b', '#5d6b52', '#6e5a4c'];
 
@@ -225,13 +225,39 @@ async function gFetch(url) {  // Google Books: bei Sperre (429/403) 15 Minuten a
 async function olFetch(url) {
   try { const j = await fetchJ(url, 12000); netFails = 0; return j; } catch (e) { netFails++; return null; }
 }
-function imgOk(url, ms = 7000) {
-  return new Promise(res => { const im = new Image(); const t = setTimeout(() => res(false), ms); im.onload = () => { clearTimeout(t); res(im.naturalWidth > 10); }; im.onerror = () => { clearTimeout(t); res(false); }; im.src = url; });
+function imgDims(url, ms = 8000) {
+  return new Promise(res => { if (!url) return res(null); const im = new Image(); const t = setTimeout(() => { im.src = ''; res(null); }, ms); im.onload = () => { clearTimeout(t); res({ w: im.naturalWidth, h: im.naturalHeight }); }; im.onerror = () => { clearTimeout(t); res(null); }; im.src = url + (url.includes('?') ? '&' : '?') + 'yprobe=1'; });
 }
+async function imgOk(url, ms) { const d = await imgDims(url, ms); return !!d && d.w > 10; }
+/* Cover-Quellen: jede wird per Bild geladen (kein CORS nötig). Platzhalter-Bilder („kein Cover“)
+   erkennt Yohaku, indem es einmal eine ISBN ohne Buch abfragt und sich deren Bildgröße merkt. */
+const isbn10 = i => { if (!/^978\d{10}$/.test(i)) return ''; const b = i.slice(3, 12); let s = 0; for (let k = 0; k < 9; k++) s += (10 - k) * +b[k]; const c = (11 - s % 11) % 11; return b + (c === 10 ? 'X' : c); };
+const COVER_SRC = [
+  ['DNB / Verlage', i => `https://portal.dnb.de/opac/mvb/cover?isbn=${i}`],
+  ['Amazon', i => { const t = isbn10(i); return t ? `https://images-na.ssl-images-amazon.com/images/P/${t}.01.LZZZZZZZ.jpg` : ''; }],
+  ['Google', i => `https://books.google.com/books/content?vid=ISBN${i}&printsec=frontcover&img=1&zoom=1`],
+  ['Open Library', i => `https://covers.openlibrary.org/b/isbn/${i}-L.jpg?default=false`],
+];
+const NO_BOOK = '9783000000002';
+const phDims = {};
+function placeholderOf(name, fn) { return phDims[name] ||= imgDims(fn(NO_BOOK), 8000); }
+async function coverAt(name, fn, isbn) {
+  const url = fn(isbn); if (!url) return null;
+  const [d, ph] = await Promise.all([imgDims(url), placeholderOf(name, fn)]);
+  if (!d || d.w < 40 || d.h < 50) return null;           // Fehler, 1×1-Pixel oder Mini-Bild
+  if (ph && Math.abs(ph.w - d.w) < 2 && Math.abs(ph.h - d.h) < 2) return null;  // Platzhalter
+  if (d.h / d.w < 0.9 || d.h / d.w > 2.2) return null;   // kein Buchformat
+  return { url, w: d.w, h: d.h, src: name };
+}
+// alle Quellen gleichzeitig fragen, die erste in Reihenfolge der Qualität gewinnt
+async function coverCandidates(isbn) {
+  isbn = toIsbn13(isbn || ''); if (!isbn) return [];
+  return (await Promise.all(COVER_SRC.map(([n, f]) => coverAt(n, f, isbn).catch(() => null)))).filter(Boolean);
+}
+async function findCover(isbn) { return (await coverCandidates(isbn))[0]?.url || ''; }
 /* Deutsche Nationalbibliothek (SRU, MARC21) – kennt praktisch jedes deutschsprachige Buch */
 const GENRE_SUB = /^(ein |eine )?(roman|erzählung(en)?|novelle|thriller|krimi(nalroman)?|gedichte|geschichten|stories|essays?|kurzgeschichten|biographie|biografie)$/i;
 const withSub = (t, sub) => (t || '') + (sub && !GENRE_SUB.test(sub.trim()) && sub.length < 60 ? ': ' + sub : '');
-const dnbCover = isbn => `https://portal.dnb.de/opac/mvb/cover?isbn=${isbn}`;
 async function dnbFetch(query, max = 5) {
   const url = `https://services.dnb.de/sru/dnb?version=1.1&operation=searchRetrieve&recordSchema=MARC21-xml&maximumRecords=${max}&query=${encodeURIComponent(query)}`;
   const c = new AbortController(); const t = setTimeout(() => c.abort(), 12000);
@@ -277,11 +303,7 @@ async function lookup(isbn) {
       if (d.cover?.large && !r.cover) r.cover = d.cover.large.replace(/^http:/, 'https:');
     }
   }
-  if (!r?.cover) {  // Cover: Verlagsdatenbank über die DNB, dann Open Library
-    for (const u of [dnbCover(isbn), `https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg?default=false`]) {
-      if (await imgOk(u)) { r ||= {}; r.cover = u; break; }
-    }
-  }
+  if (!r?.cover) { const c = await findCover(isbn); if (c) { r ||= {}; r.cover = c; } }
   if (r) r.cats ||= [];
   return r;
 }
@@ -294,7 +316,26 @@ async function connTest() {
   await test('Google Books', async () => { const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`); if (!r.ok) throw new Error(r.status === 429 ? '429 gesperrt' : r.status); const j = await r.json(); return j.items ? 'Treffer' : 'kein Treffer'; });
   await test('Deutsche Nationalbibliothek', async () => { const d = await dnbFetch(`num=${isbn}`, 1); if (!d) throw new Error('nicht erreichbar'); return d[0] ? 'Treffer' : 'kein Treffer'; });
   await test('Open Library', async () => { const r = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json`); if (!r.ok) throw new Error(r.status); const j = await r.json(); return Object.keys(j).length ? 'Treffer' : 'kein Treffer'; });
-  await test('Cover (DNB/VLB)', async () => { if (!(await imgOk(dnbCover(isbn)))) throw new Error('kein Bild'); return 'Bild ok'; });
+  for (const [n, f] of COVER_SRC) await test('Cover: ' + n, async () => { const c = await coverAt(n, f, isbn); if (!c) throw new Error('kein Bild'); return `Bild ${c.w}×${c.h}`; });
+}
+
+/* Cover wählen: Vorschläge aller Quellen, eigenes Foto oder entfernen */
+function coverSheet(b) {
+  const sh = sheet(`${head('Cover')}<div class="covgrid" id="cv"><p class="muted center" style="grid-column:1/-1">${b.isbn ? 'Suche Cover …' : 'Ohne ISBN gibt es keine Vorschläge – trage sie im Buch ein oder nutze „ISBN & Cover suchen“.'}</p></div>
+    <div class="actions" style="justify-content:center"><button class="btn" data-cv="photo">${I.camera || ''} Foto</button>${b.cover ? '<button class="btn danger" data-cv="del">Entfernen</button>' : ''}</div>`);
+  const set = async (c, msg) => { b.cover = c; delete b.autoFilled; await saveBook(b); closeSheet(); refresh(); toast(msg); };
+  sh.addEventListener('click', async e => {
+    const t = e.target.closest('[data-cv]'); if (!t) return;
+    if (t.dataset.cv === 'photo') { const d = await photoCover(); if (d) set(d, 'Neues Cover'); }
+    if (t.dataset.cv === 'del') set('', 'Cover entfernt');
+    if (t.dataset.cv === 'pick') set(t.dataset.u, 'Cover übernommen');
+  });
+  if (b.isbn) (async () => {
+    const list = await coverCandidates(b.isbn); if (!sh.isConnected) return;
+    const seen = new Set(); const all = list.filter(c => !seen.has(c.url) && seen.add(c.url));
+    $('#cv', sh).innerHTML = all.length ? all.map(c => `<button class="cvc${c.url === b.cover ? ' on' : ''}" data-cv="pick" data-u="${esc(c.url)}"><img src="${esc(c.url)}" alt=""><small>${esc(c.src)}</small></button>`).join('')
+      : '<p class="muted center" style="grid-column:1/-1">Online kein Cover gefunden. Fotografiere einfach dein Exemplar.</p>';
+  })();
 }
 
 /* ---------- Sammelsuche: ISBN & Cover für vorhandene Bücher ---------- */
@@ -354,7 +395,8 @@ async function runEnrich() {
     let r = null;
     try {
       const own = toIsbn13(b.isbn || '');
-      if (own) r = await lookup(own);
+      if (own && !b.cover) { const c = await findCover(own); if (c) r = { cover: c }; }
+      if (own && !r) r = await lookup(own);
       if (!own || !r) { const f = await searchBook(b.title, b.author); if (f) r = { ...(r || {}), ...f }; }
       if (r && !r.cover && (r.isbn || own)) { const x = await lookup(r.isbn || own); if (x?.cover) r.cover = x.cover; }
     } catch (e) { }
@@ -408,6 +450,7 @@ function drawTabs() {
     : `<button class="tab ${(S.view === k || (k === 'books' && S.view === 'book')) ? 'on' : ''}" data-act="tab" data-v="${k}">${ic}<span>${l}</span></button>`).join('');
 }
 function go(view, id) {
+  if (S.sel) endSelect();
   S.scroll[S.view] = scrollY;
   S.view = view; if (id !== undefined) S.bookId = id;
   render();
@@ -435,7 +478,7 @@ function vBooks() {
   ${!standalone && ios && !S.cfg.hideInstall && !window.YOHAKU_DEMO ? `<div class="example" style="margin:14px 0 0;font:14px var(--sans)"><div class="row"><div class="grow"><b>Tipp:</b> Tippe in Safari auf <b>Teilen</b> → <b>Zum Home-Bildschirm</b>, dann startet Yohaku wie eine App.</div><button class="ic" data-act="hideinstall" aria-label="Ausblenden">${I.x}</button></div></div>` : ''}
   <div class="bar"><div class="search">${I.search}<input id="q" type="search" placeholder="Titel, Autor, ISBN, Kategorie …" value="${esc(S.q)}" autocomplete="off" enterkeyhint="search" aria-label="Bücher durchsuchen"></div>
     <div class="chips" id="fchips"></div></div>
-  <div class="listhead"><span id="cnt"></span>
+  <div class="listhead"><span id="cnt"></span><button class="linkbtn" data-act="selstart" style="margin-left:auto;margin-right:8px">Auswählen</button>
     <select id="sort" aria-label="Sortierung">${[['added', 'Zuletzt hinzugefügt'], ['title', 'Titel A–Z'], ['author', 'Autor A–Z'], ['rating', 'Bewertung'], ['year', 'Erscheinungsjahr']].map(([k, l]) => `<option value="${k}" ${S.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
   <ul class="books" id="bklist"></ul>`;
   $('#q').oninput = e => { S.q = e.target.value; drawBooks(); };
@@ -470,6 +513,7 @@ function drawBooks() {
     f.filter(([k]) => k === 'alle' || counts[k]).map(([k, l]) => `<button class="chip ${S.filter === k ? 'on' : ''}" data-act="filter" data-v="${k}">${l} <span style="opacity:.6">${counts[k]}</span></button>`).join('');
   const list = filtered();
   $('#cnt').textContent = S.books.length ? `${list.length} ${list.length === 1 ? 'Buch' : 'Bücher'}` : '';
+  if (S.sel) setTimeout(updSel);
   if (!S.books.length) {
     $('#bklist').innerHTML = `<li class="empty"><span class="seal s-yohaku"></span><span class="t">Noch viel Raum hier.</span>Scanne den Barcode deines ersten Buchs oder importiere deinen Bestand als CSV.
       <div class="actions" style="justify-content:center;margin-top:18px"><button class="btn" data-act="scan">${I.barcode} Buch scannen</button><button class="btn ghost" data-act="import">${I.up} CSV importieren</button></div></li>`;
@@ -479,7 +523,7 @@ function drawBooks() {
   $('#bklist').innerHTML = list.map(b => {
     const l = curLoan(b);
     const sl = sealsOf(b).slice(0, 2);
-    return `<li class="bk" data-act="open" data-id="${b.id}">${coverHTML(b)}<div class="bi"><h3>${esc(b.title || 'Ohne Titel')}</h3><p class="au">${esc(b.author || '–')}</p>
+    return `<li class="bk${S.sel?.has(b.id) ? ' on' : ''}" data-act="open" data-id="${b.id}">${S.sel ? '<span class="tick" aria-hidden="true"></span>' : ''}${coverHTML(b)}<div class="bi"><h3>${esc(b.title || 'Ohne Titel')}</h3><p class="au">${esc(b.author || '–')}</p>
       <div class="meta">${starsHTML(b.rating)}${l ? `<span class="lentto">bei ${esc(l.to)}</span>` : ''}</div></div><div class="seals">${sl.map(k => `<span class="seal s-${k}" role="img" aria-label="${SEALS[k][1]}"></span>`).join('')}</div></li>`;
   }).join('');
 }
@@ -1307,6 +1351,89 @@ function vMore() {
     <p class="foot"><span class="seal s-yohaku"></span>Yohaku · 余白 · Version ${APP_VERSION}<br>Deine Daten bleiben auf diesem Gerät. Sichere ab und zu ein Backup.</p>`;
 }
 
+/* ---------- Mehrfachauswahl: Eigenschaften für viele Bücher zugleich ---------- */
+function startSelect(id) {
+  S.sel = new Set(id ? [id] : []); document.body.classList.add('selecting');
+  let bar = $('#selbar');
+  if (!bar) {
+    bar = document.createElement('div'); bar.id = 'selbar';
+    bar.innerHTML = `<div class="selhead"><button class="linkbtn" data-act="selall"></button><b id="selcount"></b><button class="linkbtn" data-act="seldone">Fertig</button></div>
+      <div class="selacts">${[['rate', I.star, 'Sterne'], ['status', I.book, 'Status'], ['lists', I.heart, 'Listen'], ['cat', I.shelf, 'Kategorie'], ['del', I.trash, 'Löschen']].map(([k, ic, l]) => `<button data-act="bulk" data-v="${k}">${ic}<span>${l}</span></button>`).join('')}</div>`;
+    document.body.append(bar);
+  }
+  navigator.vibrate?.(15); drawBooks(); updSel();
+}
+function endSelect() { S.sel = null; document.body.classList.remove('selecting'); $('#selbar')?.remove(); if (S.view === 'books') drawBooks(); }
+function updSel() {
+  if (!S.sel) return; const n = S.sel.size, all = filtered().length;
+  $('#selcount').textContent = n ? `${n} ${n === 1 ? 'Buch' : 'Bücher'} ausgewählt` : 'Bücher antippen';
+  $('[data-act="selall"]').textContent = n && n === all ? 'Keine' : `Alle (${all})`;
+  $$('#selbar .selacts button').forEach(b => b.disabled = !n);
+}
+const selBooks = () => S.books.filter(b => S.sel?.has(b.id));
+async function bulkSave(books, msg) { await DB.putMany('books', books); closeSheet(); drawBooks(); toast(msg); }
+function bulkSheet(kind) {
+  const bs = selBooks(); if (!bs.length) return; const n = `${bs.length} ${bs.length === 1 ? 'Buch' : 'Bücher'}`;
+  if (kind === 'rate') {
+    const sh = sheet(`${head('Sterne vergeben')}<p class="lead">für ${n}</p><div class="rate" style="margin:18px 0">${[1, 2, 3, 4, 5].map(v => `<button data-r="${v}" aria-label="${v} Sterne">${I.star}</button>`).join('')}</div><button class="btn ghost wide" data-r="0">Bewertung entfernen</button>`);
+    $$('.rate button', sh).forEach((b, i, a) => { b.onpointerenter = () => a.forEach((x, j) => x.classList.toggle('off', j > i)); });
+    sh.onclick = e => { const t = e.target.closest('[data-r]'); if (!t) return; const v = +t.dataset.r; bs.forEach(b => b.rating = v); bulkSave(bs, v ? `${n}: ${v} ${v === 1 ? 'Stern' : 'Sterne'}` : `${n}: Bewertung entfernt`); };
+  }
+  if (kind === 'status') {
+    const sh = sheet(`${head('Status setzen')}<p class="lead">für ${n}</p><div class="seg" style="margin:16px 0">${Object.entries(STATUS).map(([k, l]) => `<button class="chip" data-s="${k}">${l}</button>`).join('')}</div>
+      <label class="check"><input type="checkbox" id="bk_date"> Bei „Gelesen“ heute als Lesedatum eintragen</label>`);
+    sh.onclick = e => {
+      const t = e.target.closest('[data-s]'); if (!t) return; const v = t.dataset.s, dated = $('#bk_date', sh).checked;
+      for (const b of bs) {
+        b.status = v; b.reads ||= []; const open = b.reads.find(r => r.start && !r.end);
+        if (v === 'gelesen') { if (open) open.end = today(); else if (dated) b.reads.push({ start: '', end: today() }); }
+        if (v === 'lese' && !open) b.reads.push({ start: today(), end: '' });
+      }
+      bulkSave(bs, `${n}: ${STATUS[v]}`);
+    };
+  }
+  if (kind === 'lists') {
+    const draw = () => S.cfg.lists.map(l => { const c = bs.filter(b => (b.lists || []).includes(l)).length; return `<li class="row"><span class="grow">${esc(l)}<small>${c ? `${c} von ${bs.length} schon drin` : 'noch keins drin'}</small></span><button class="btn soft" data-l="${esc(l)}" data-m="add" style="min-height:38px;padding:6px 12px" ${c === bs.length ? 'disabled' : ''}>Hinzufügen</button><button class="btn ghost" data-l="${esc(l)}" data-m="rm" style="min-height:38px;padding:6px 12px" ${c ? '' : 'disabled'}>Entfernen</button></li>`; }).join('');
+    const sh = sheet(`${head('Listen')}<p class="lead">für ${n}</p><ul class="qprev" id="bk_l">${draw()}</ul><form class="row" id="bk_nl" style="margin-top:12px"><input id="bk_nlin" placeholder="Neue Liste" autocomplete="off"><button class="btn soft" aria-label="Anlegen">${I.plus}</button></form>`);
+    sh.onclick = async e => {
+      const t = e.target.closest('[data-l]'); if (!t) return; const l = t.dataset.l;
+      for (const b of bs) { b.lists ||= []; if (t.dataset.m === 'add' && !b.lists.includes(l)) b.lists.push(l); if (t.dataset.m === 'rm') b.lists = b.lists.filter(x => x !== l); }
+      await DB.putMany('books', bs); $('#bk_l', sh).innerHTML = draw(); drawBooks(); toast(`${n} ${t.dataset.m === 'add' ? 'zu' : 'aus'} „${l}“ ${t.dataset.m === 'add' ? 'hinzugefügt' : 'entfernt'}`);
+    };
+    $('#bk_nl', sh).onsubmit = async e => { e.preventDefault(); const v = $('#bk_nlin', sh).value.trim(); if (!v) return; if (!S.cfg.lists.includes(v)) { S.cfg.lists.push(v); await saveCfg(); } $('#bk_nlin', sh).value = ''; $('#bk_l', sh).innerHTML = draw(); };
+  }
+  if (kind === 'cat') {
+    const sh = sheet(`${head('Kategorie')}<p class="lead">für ${n}</p><form id="bk_cf"><input id="bk_c" list="bk_cl" placeholder="z. B. Roman / Japan" autocomplete="off"><datalist id="bk_cl">${allCats().map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+      <div class="row" style="margin-top:14px"><button type="button" class="btn ghost grow" id="bk_crm">Entfernen</button><button class="btn grow">Hinzufügen</button></div></form>`);
+    const val = () => normCat($('#bk_c', sh).value);
+    $('#bk_cf', sh).onsubmit = e => { e.preventDefault(); const v = val(); if (!v) return; bs.forEach(b => { b.cats ||= []; if (!b.cats.includes(v)) b.cats.push(v); }); bulkSave(bs, `${n}: Kategorie „${v}“`); };
+    $('#bk_crm', sh).onclick = () => { const v = val(); if (!v) return; bs.forEach(b => b.cats = (b.cats || []).filter(c => c !== v)); bulkSave(bs, `${n}: „${v}“ entfernt`); };
+  }
+  if (kind === 'del') {
+    const nq = S.quotes.filter(q => S.sel.has(q.bookId));
+    ask(`${n} wirklich löschen?${nq.length ? ` ${nq.length} Zitate daraus werden auch gelöscht.` : ''}`, 'Löschen', true).then(async ok => {
+      if (!ok) return;
+      for (const b of bs) await DB.del('books', b.id); for (const q of nq) await DB.del('quotes', q.id);
+      S.books = S.books.filter(b => !S.sel.has(b.id)); S.quotes = S.quotes.filter(q => !S.sel.has(q.bookId));
+      toast(`${n} gelöscht`); endSelect(); render();
+    });
+  }
+}
+// Langes Drücken auf ein Buch startet die Auswahl
+document.addEventListener('pointerdown', e => {
+  const li = e.target.closest('.bk'); if (!li || S.sel || S.view !== 'books') return;
+  const x = e.clientX, y = e.clientY;
+  const t = setTimeout(() => { S.skipClick = true; startSelect(li.dataset.id); }, 480);
+  const cancel = ev => { if (ev.type !== 'pointermove' || Math.hypot(ev.clientX - x, ev.clientY - y) > 8) { clearTimeout(t); off(); } };
+  const off = () => ['pointerup', 'pointercancel', 'pointermove'].forEach(k => removeEventListener(k, cancel, true));
+  ['pointerup', 'pointercancel', 'pointermove'].forEach(k => addEventListener(k, cancel, true));
+}, true);
+/* ---------- Nach oben ---------- */
+const totop = document.createElement('button'); totop.id = 'totop'; totop.setAttribute('aria-label', 'Nach oben'); totop.innerHTML = I.up.replace('M5 20h14', '');
+totop.onclick = () => scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+document.body.append(totop);
+addEventListener('scroll', () => totop.classList.toggle('show', scrollY > innerHeight * 1.2), { passive: true });
+
 /* ---------- Aktionen ---------- */
 const A = {
   close: () => closeSheet(),
@@ -1314,7 +1441,14 @@ const A = {
   tab: t => { if (t.dataset.v === S.view) { scrollTo({ top: 0, behavior: 'smooth' }); return; } go(t.dataset.v); },
   add: () => addMenu(),
   scan: () => scanner(),
-  open: t => t.dataset.id && book(t.dataset.id) && go('book', t.dataset.id),
+  open: t => {
+    if (S.skipClick) { S.skipClick = false; return; }
+    if (S.sel && S.view === 'books') { const id = t.dataset.id; S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); t.classList.toggle('on'); updSel(); return; }
+    t.dataset.id && book(t.dataset.id) && go('book', t.dataset.id);
+  },
+  selstart: () => startSelect(), seldone: () => endSelect(),
+  selall: () => { const ids = filtered().map(b => b.id); S.sel = S.sel.size === ids.length ? new Set() : new Set(ids); drawBooks(); updSel(); },
+  bulk: t => bulkSheet(t.dataset.v),
   back: () => go('books'),
   hideinstall: async () => { S.cfg.hideInstall = true; await saveCfg(); refresh(); },
   filter: t => { S.filter = t.dataset.v; drawBooks(); },
@@ -1344,7 +1478,7 @@ const A = {
   delcat: async t => { const b = book(S.bookId); b.cats.splice(+t.dataset.i, 1); await saveBook(b); refresh(); },
   desc: t => t.classList.toggle('open'),
   edit: () => editBook(book(S.bookId), false),
-  cover: async () => { const b = book(S.bookId); const d = await photoCover(); if (d) { b.cover = d; await saveBook(b); refresh(); toast('Neues Cover'); } },
+  cover: () => coverSheet(book(S.bookId)),
   delbook: async () => {
     const b = book(S.bookId); const nq = S.quotes.filter(q => q.bookId === b.id);
     if (!(await ask(`„${b.title}“ wirklich löschen?${nq.length ? ` Die ${nq.length} Zitate daraus werden auch gelöscht.` : ''}`, 'Löschen', true))) return;

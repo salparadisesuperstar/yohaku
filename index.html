@@ -245,6 +245,11 @@ button{cursor:pointer;border:0;background:none;padding:0}
 .maprow select{padding:8px 10px}
 .check{display:flex;gap:10px;align-items:flex-start;margin:14px 0;font-size:15px;color:var(--ink);text-transform:none;letter-spacing:0}
 .check input{width:22px;height:22px;flex:none;margin:1px 0 0;accent-color:var(--ai)}
+.covgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:8px 0 20px}
+.cvc{display:flex;flex-direction:column;align-items:center;gap:6px;padding:6px;border-radius:2px;background:none}
+.cvc img{width:100%;aspect-ratio:2/3;object-fit:cover;box-shadow:0 2px 6px rgba(0,0,0,.25)}
+.cvc small{font-size:11px;color:var(--muted);letter-spacing:.03em}
+.cvc.on{box-shadow:inset 0 0 0 1.5px var(--ai)}
 .qprev{list-style:none;margin:10px 0;padding:0;font-size:14px}
 .qprev li{padding:9px 0;border-bottom:1px solid var(--hair)}
 .qprev i{font:italic 16px var(--serif)}
@@ -252,6 +257,28 @@ button{cursor:pointer;border:0;background:none;padding:0}
 .badge{display:inline-block;font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;padding:0 6px;border:1px solid currentColor;margin-right:4px}
 .example{margin:10px 0 16px;padding:16px;border:1px solid var(--line);background:var(--panel);font:16px/1.5 var(--serif);text-align:center}
 .lead{text-align:center;color:var(--muted);margin:0 0 6px;font-size:15px}
+
+
+/* Mehrfachauswahl + Nach oben */
+.bk{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.selecting .bk{grid-template-columns:22px 56px 1fr auto}
+.bk .tick{width:22px;height:22px;border-radius:50%;border:1.5px solid var(--line);background:var(--panel)}
+.bk.on{background:var(--ai-soft)}
+.bk.on .tick{background:var(--ai);border-color:var(--ai);box-shadow:inset 0 0 0 3.5px var(--washi)}
+.selecting .tabbar{display:none}
+#selbar{position:fixed;left:0;right:0;bottom:0;z-index:25;background:var(--washi) var(--tex);background-size:512px;border-top:1px solid var(--line);padding:8px 12px calc(var(--safe-b) + 6px);box-shadow:0 -8px 20px rgba(15,20,35,.12)}
+.selhead{max-width:680px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;font-size:14px}
+.selhead b{font-weight:500;letter-spacing:.04em}
+.selacts{max-width:680px;margin:4px auto 0;display:grid;grid-template-columns:repeat(5,1fr)}
+.selacts button{display:flex;flex-direction:column;align-items:center;gap:3px;min-height:54px;justify-content:center;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--ai)}
+.selacts button:last-child{color:var(--shu)}
+.selacts button:disabled{opacity:.35}
+.selacts svg{width:22px;height:22px}
+#totop{position:fixed;right:16px;bottom:calc(var(--safe-b) + 86px);z-index:22;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:var(--washi) var(--tex);background-size:512px;color:var(--ai);border:1px solid var(--line);box-shadow:0 6px 14px -6px rgba(15,20,35,.5);opacity:0;transform:translateY(10px);pointer-events:none;transition:.2s}
+#totop.show{opacity:1;transform:none;pointer-events:auto}
+#totop svg{width:20px;height:20px}
+.selecting #totop{bottom:calc(var(--safe-b) + 120px)}
+.selecting .toast{bottom:calc(var(--safe-b) + 130px)}
 </style>
 
 <style>
