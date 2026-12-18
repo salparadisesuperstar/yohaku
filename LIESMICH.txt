@@ -30,12 +30,28 @@ Deine Daten liegen nur auf deinem iPhone (nicht auf dem Server).
      z. B. "— Autor, Buchtitel, S. 12". Bücher aus deinem Regal werden automatisch zugeordnet.
 
 5) WICHTIG: BACKUP
-   - Mehr → "Komplettes Backup sichern" → in iCloud Drive speichern. Ab und zu wiederholen.
+   - Mehr → "Komplettes Backup sichern" → in iCloud Drive speichern. Yohaku erinnert dich,
+     wenn das letzte Backup älter als 14 Tage ist.
+
+6) UPDATES OHNE DATENVERLUST
+   Deine Bücher und Zitate liegen auf dem iPhone, nicht in diesen Dateien. Ein Update tauscht
+   nur das Programm aus – deine Einträge bleiben, solange diese drei Dinge gelten:
+   - Die Adresse bleibt gleich (gleicher GitHub-Name, gleiches Repository "yohaku").
+   - Du löschst das Yohaku-Icon NICHT vom Home-Bildschirm (iOS löscht dabei die Daten der App).
+   - Du öffnest Yohaku weiter über das Icon (Safari hat einen eigenen, getrennten Speicher).
+   Ablauf:
+   1. In Yohaku: Mehr → Backup sichern (Sicherheitsnetz, 10 Sekunden).
+   2. Auf GitHub: Add file → Upload files → die geänderten Dateien hochladen → Commit changes.
+      Gleichnamige Dateien werden ersetzt. Bei jedem Update ist auch sw.js dabei – sie sorgt
+      dafür, dass dein iPhone die neue Version holt.
+   3. Yohaku schließen und nach ein paar Minuten neu öffnen. Unter Mehr steht ganz unten die
+      Versionsnummer – daran siehst du, dass das Update angekommen ist.
+   Falls doch einmal etwas fehlt: Mehr → Backup wiederherstellen.
 
 Hinweise
    - Buchdaten & Cover: Google Books und Open Library.
    - Texterkennung für Zitate läuft komplett auf dem iPhone (Tesseract, Deutsch + Englisch).
      Optional genauer mit eigenem Anthropic-API-Schlüssel (Mehr → KI-Zitathilfe).
-   - Enthaltene Bibliotheken: ZXing (Barcode, Apache-2.0), Tesseract.js (OCR, Apache-2.0).
+   - Enthaltene Bibliotheken: zxing-wasm / ZXing-C++ (Barcode, MIT/Apache-2.0), Tesseract.js (OCR, Apache-2.0).
    - Schriften (SIL Open Font License): Jost, EB Garamond, Zen Kaku Gothic New; Stempel aus Shippori Mincho und Yuji Syuku.
    - Die roten Stempel: 読 gelesen · 極 5 Sterne · 愛 Lieblingsbuch · 今 lese gerade · 貸 verliehen · 望 Wunschliste · 止 abgebrochen. 余白 (yohaku) bedeutet „leerer Raum“, auch: Rand einer Seite.

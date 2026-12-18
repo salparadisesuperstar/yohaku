@@ -14,6 +14,7 @@ const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u030
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const main = $('#main');
 
+const APP_VERSION = '1.2';
 const STATUS = { ungelesen: 'Ungelesen', lese: 'Lese gerade', gelesen: 'Gelesen', abgebrochen: 'Abgebrochen', wunsch: 'Wunschliste' };
 const SPINES = ['#23324d', '#3d4a3b', '#6b4a2e', '#7c3a2d', '#2e2b29', '#4b5c74', '#8a6d3b', '#33506b', '#5d6b52', '#6e5a4c'];
 
@@ -188,10 +189,11 @@ function loadScript(src, glob) {
 async function saveFile(name, data, type) {
   const blob = new Blob([data], { type }); const file = new File([blob], name, { type });
   if (navigator.canShare?.({ files: [file] })) {
-    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    try { await navigator.share({ files: [file] }); return true; } catch (e) { if (e.name === 'AbortError') return false; }
   }
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 3000);
+  return true;
 }
 
 /* ---------- ISBN & Online-Suche ---------- */
@@ -250,6 +252,94 @@ async function lookup(isbn) {
   return r;
 }
 
+/* ---------- Sammelsuche: ISBN & Cover für vorhandene Bücher ---------- */
+const words = s => norm(s).replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(w => w.length > 1 && !STOP.has(w));
+function titleSim(a, b) {
+  const A = new Set(words(a.split(/[:(–-]/)[0])), B = new Set(words(b.split(/[:(–-]/)[0]));
+  if (!A.size || !B.size) return 0; let n = 0; A.forEach(w => B.has(w) && n++); return n / Math.max(A.size, B.size);
+}
+const lastNameOf = a => norm((a || '').split(/[,;&]| und /)[0].trim().split(' ').pop());
+async function searchBook(title, author) {
+  const ln = lastNameOf(author); const cands = [];
+  const q = encodeURIComponent(`intitle:${title.split(/[:(]/)[0].trim()}${ln ? ' inauthor:' + ln : ''}`);
+  for (const lang of ['&langRestrict=de', '']) {
+    try {
+      const g = await fetchJ(`https://www.googleapis.com/books/v1/volumes?q=${q}&printType=books&maxResults=10${lang}`);
+      for (const it of g.items || []) {
+        const v = it.volumeInfo || {}; const id = (v.industryIdentifiers || []).find(x => x.type === 'ISBN_13')?.identifier || toIsbn13((v.industryIdentifiers || []).find(x => x.type === 'ISBN_10')?.identifier || '');
+        cands.push({ src: 'g', title: (v.title || '') + (v.subtitle ? ': ' + v.subtitle : ''), authors: (v.authors || []).join(', '), isbn: toIsbn13(id || '') || '', lang: v.language,
+          cover: (v.imageLinks?.thumbnail || v.imageLinks?.smallThumbnail || '').replace(/^http:/, 'https:').replace('&edge=curl', ''),
+          publisher: v.publisher || '', year: (v.publishedDate || '').slice(0, 4), pages: v.pageCount || '', desc: v.description || '' });
+      }
+    } catch (e) { if (String(e.message) === '429') throw e; }
+    if (cands.some(c => c.isbn && titleSim(title, c.title) >= .6)) break;
+  }
+  if (!cands.some(c => c.isbn && titleSim(title, c.title) >= .6)) {
+    try {
+      const o = await fetchJ(`https://openlibrary.org/search.json?title=${encodeURIComponent(title)}${author ? '&author=' + encodeURIComponent(author) : ''}&limit=8&fields=title,author_name,isbn,cover_i,first_publish_year,publisher,number_of_pages_median,language`);
+      for (const d of o.docs || []) {
+        const isbns = (d.isbn || []).map(toIsbn13).filter(Boolean);
+        const de = (d.language || []).includes('ger');
+        cands.push({ src: 'o', title: d.title || '', authors: (d.author_name || []).join(', '), isbn: (de && isbns.find(i => i.startsWith('9783'))) || isbns[0] || '', lang: de ? 'de' : '',
+          cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : '', publisher: (d.publisher || [])[0] || '', year: d.first_publish_year || '', pages: d.number_of_pages_median || '' });
+      }
+    } catch (e) { }
+  }
+  // Bewertung: Titel ähnlich, Autor passt, deutsche Ausgabe, ISBN und Cover vorhanden
+  let best = null, bs = 0;
+  for (const c of cands) {
+    const ts = titleSim(title, c.title); if (ts < .5) continue;
+    const am = !ln || norm(c.authors).includes(ln); if (!am) continue;
+    const s = ts * 3 + (c.isbn ? 2 : 0) + (c.cover ? 1.5 : 0) + (c.lang === 'de' ? 1 : 0) + (c.src === 'g' ? .3 : 0);
+    if (s > bs) { bs = s; best = c; }
+  }
+  return best;
+}
+function enrichSheet() {
+  const noIsbn = S.books.filter(b => !b.isbn), noCover = S.books.filter(b => !b.cover);
+  const todo = S.books.filter(b => !b.isbn || !b.cover);
+  const sh = sheet(`${head('ISBN & Cover suchen')}
+    <p class="lead">Yohaku sucht für deine Bücher online nach ISBN, Cover und fehlenden Angaben. Ausgefüllte Felder bleiben unverändert.</p>
+    <div class="stats" style="grid-template-columns:repeat(2,1fr);margin:14px 0 4px"><div class="stat"><b>${noIsbn.length}</b><span>ohne ISBN</span></div><div class="stat"><b>${noCover.length}</b><span>ohne Cover</span></div></div>
+    <p class="muted center" style="font-size:13px">Dauert etwa eine Sekunde pro Buch. Du kannst das Fenster offen lassen und zuschauen.</p>
+    <button class="btn wide" id="en_go" ${todo.length ? '' : 'disabled'}>${todo.length ? `${todo.length} Bücher durchsuchen` : 'Alles vollständig'}</button>
+    <div class="progress hidden" id="en_prog"><i></i></div><p class="center muted" id="en_stat" style="font-size:14px"></p><div id="en_res"></div>`);
+  let stop = false; S.sheet.onClose = () => { stop = true; };
+  $('#en_go', sh).onclick = async () => {
+    const btn = $('#en_go', sh); btn.textContent = 'Abbrechen'; btn.className = 'btn ghost wide'; btn.onclick = () => { stop = true; btn.disabled = true; };
+    const prog = $('#en_prog', sh), stat = $('#en_stat', sh); prog.classList.remove('hidden');
+    const changed = []; let n = 0, miss = 0;
+    for (const b of todo) {
+      if (stop) break;
+      stat.textContent = `${n + 1} / ${todo.length} · ${b.title}`;
+      const before = { isbn: b.isbn, cover: b.cover, publisher: b.publisher, year: b.year, pages: b.pages, desc: b.desc };
+      let r = null;
+      try {
+        if (b.isbn && toIsbn13(b.isbn)) r = await lookup(toIsbn13(b.isbn));
+        if (!r || (!b.isbn && !r.isbn)) { const f = await searchBook(b.title, b.author); if (f) r = { ...(r || {}), ...f }; }
+        if (r && !r.cover && r.isbn) { const x = await lookup(r.isbn); if (x?.cover) r.cover = x.cover; }
+      } catch (e) { if (String(e.message) === '429') { stat.textContent = 'Der Suchdienst bremst gerade – später nochmal versuchen.'; break; } }
+      if (r) {
+        let did = false;
+        if (!b.isbn && r.isbn) { b.isbn = r.isbn; did = true; }
+        if (!b.cover && r.cover) { b.cover = r.cover; did = true; }
+        for (const k of ['publisher', 'year', 'pages', 'desc']) if (!b[k] && r[k]) { b[k] = String(r[k]); did = true; }
+        if (did) { b.autoFilled = Date.now(); await DB.put('books', b); changed.push({ b, before }); } else miss++;
+      } else miss++;
+      n++; prog.firstElementChild.style.width = (n / todo.length * 100) + '%';
+      await sleep(350);
+    }
+    btn.textContent = 'Fertig'; btn.className = 'btn wide'; btn.disabled = false; btn.onclick = () => closeSheet();
+    stat.textContent = `${changed.length} Bücher ergänzt${miss ? ` · ${miss} ohne Treffer` : ''}${stop ? ' · abgebrochen' : ''}`;
+    $('#en_res', sh).innerHTML = changed.length ? `<h4 class="sh">Ergänzt – bitte kurz prüfen</h4><ul class="qprev">${changed.map((c, i) => `<li class="row" style="gap:12px">${coverHTML(c.b, ' style="width:40px"')}<span class="grow"><i>${esc(c.b.title)}</i><small>${esc(c.b.author || '')}${c.b.isbn ? ' · ISBN ' + esc(c.b.isbn) : ''}</small></span><button class="btn ghost" data-undo="${i}" style="min-height:36px;padding:4px 10px;font-size:13px">Rückgängig</button></li>`).join('')}</ul>` : '';
+    $('#en_res', sh).onclick = async e => {
+      const t = e.target.closest('[data-undo]'); if (!t) return; const c = changed[+t.dataset.undo];
+      Object.assign(c.b, c.before); delete c.b.autoFilled; await DB.put('books', c.b); t.closest('li').style.opacity = .4; t.replaceWith(Object.assign(document.createElement('small'), { textContent: 'zurückgesetzt' }));
+    };
+    refresh();
+  };
+}
+
 /* ---------- Navigation ---------- */
 const TABS = [['books', 'Bücher', I.book], ['quotes', 'Zitate', I.quote], ['add'], ['shelves', 'Regale', I.shelf], ['more', 'Mehr', I.more]];
 function drawTabs() {
@@ -276,6 +366,12 @@ function vBooks() {
   main.innerHTML = `
   ${band('Yohaku', S.books.length ? `${S.books.length} ${S.books.length === 1 ? 'Buch' : 'Bücher'} im Regal` : 'dein Bücherregal', '余白', `<button class="ic" data-act="scan" aria-label="Barcode scannen">${I.barcode}</button>`)}
   ${window.YOHAKU_DEMO ? `<p class="note">Vorschau mit Beispielbüchern${S.volatile ? ' – Änderungen werden hier nicht dauerhaft gespeichert' : ''}. Kamera-Scan und Online-Buchsuche gehen erst in der veröffentlichten App.</p>` : ''}
+  ${(() => {
+    const inc = S.books.filter(b => !b.isbn || !b.cover).length;
+    const bd = S.cfg.lastBackup ? Math.floor((Date.now() - S.cfg.lastBackup) / 864e5) : null;
+    return (inc >= 3 ? `<p class="note">${inc} Bücher ohne ISBN oder Cover · <button class="linkbtn" data-act="enrich">automatisch suchen</button></p>` : '') +
+      (S.books.length >= 5 && !window.YOHAKU_DEMO && (bd === null || bd >= 14) ? `<p class="note">Letztes Backup: ${bd === null ? 'noch keins' : `vor ${bd} Tagen`} · <button class="linkbtn" data-act="backup">jetzt sichern</button></p>` : '');
+  })()}
   ${!standalone && ios && !S.cfg.hideInstall && !window.YOHAKU_DEMO ? `<div class="example" style="margin:14px 0 0;font:14px var(--sans)"><div class="row"><div class="grow"><b>Tipp:</b> Tippe in Safari auf <b>Teilen</b> → <b>Zum Home-Bildschirm</b>, dann startet Yohaku wie eine App.</div><button class="ic" data-act="hideinstall" aria-label="Ausblenden">${I.x}</button></div></div>` : ''}
   <div class="bar"><div class="search">${I.search}<input id="q" type="search" placeholder="Titel, Autor, ISBN, Kategorie …" value="${esc(S.q)}" autocomplete="off" enterkeyhint="search" aria-label="Bücher durchsuchen"></div>
     <div class="chips" id="fchips"></div></div>
@@ -384,7 +480,7 @@ function vBook() {
 function editBook(b, isNew, note) {
   const draft = { ...b };
   const sh = sheet(`${head(isNew ? 'Neues Buch' : 'Bearbeiten')}
-    ${note ? `<p class="lead">${esc(note)}</p>` : ''}
+    ${note ? `<p class="lead">${esc(note)}</p>` : ''}${!isNew && b.autoFilled ? `<p class="lead" style="font-size:13px">ISBN und Cover wurden automatisch gesucht. Stimmt etwas nicht, ändere es hier oder tippe beim Cover auf „Foto / Bild“.</p>` : ''}
     <div class="coveredit"><div id="cvprev">${coverHTML(draft)}</div><div class="actions" style="flex-direction:column;align-items:stretch;flex:1">
       <button class="btn soft" data-cv="photo">${I.camera} Foto / Bild</button><div class="row"><button class="btn ghost grow" data-cv="web" style="padding:10px">Online suchen</button><button class="btn ghost" data-cv="rm" aria-label="Cover entfernen">${I.trash}</button></div></div></div>
     <form id="bf">
@@ -428,7 +524,7 @@ function editBook(b, isNew, note) {
       const dup = b.isbn && S.books.find(x => x.isbn === b.isbn && x.id !== b.id);
       if (dup && !(await ask(`„${dup.title}“ steht schon in deinem Regal. Trotzdem nochmal hinzufügen?`, 'Hinzufügen'))) return;
     }
-    await saveBook(b); closeSheet(); toast(isNew ? 'Steht im Regal ✓' : 'Gespeichert');
+    delete b.autoFilled; await saveBook(b); closeSheet(); toast(isNew ? 'Steht im Regal ✓' : 'Gespeichert');
     if (isNew) go('book', b.id); else refresh();
   };
 }
@@ -466,29 +562,57 @@ async function addByIsbn(isbn, batch) {
   editBook(newBook({ ...(data || {}), isbn }), true, data ? 'Gefunden! Passt alles?' : 'Online nichts gefunden – bitte ergänzen.');
 }
 
-/* ---------- Barcode-Scanner ---------- */
+/* ---------- Barcode-Scanner (ZXing-C++ als WebAssembly) ---------- */
+const BC_OPTS = { formats: ['EAN13', 'EAN8', 'UPCA'], tryHarder: true, tryRotate: true, tryInvert: false, maxNumberOfSymbols: 1 };
+let zxReady;
+function zx() {
+  return zxReady ||= loadScript('zxing-wasm.js', 'ZXingWASM').then(Z => {
+    Z.prepareZXingModule({ overrides: { locateFile: (p, pre) => p.endsWith('.wasm') ? new URL('zxing_reader.wasm', location.href).href : pre + p } });
+    return Z;
+  }).catch(e => { zxReady = null; throw e; });
+}
+// ISBN im Foto als Text suchen, falls der Strichcode nicht lesbar ist
+async function isbnFromText(file, onStatus) {
+  onStatus?.('Suche die ISBN als Text …');
+  const img = await fileToImg(file); const c = imgToCanvas(img, 2200);
+  const text = await localOCR(c, () => { });
+  const cands = (text.replace(/[Oo]/g, '0').match(/(97[89][\d\s\-–]{10,17}|\b\d[\d\s\-–]{8,12}[\dXx]\b)/g) || []).map(x => toIsbn13(x)).filter(Boolean);
+  return cands[0] || null;
+}
+async function decodeFile(file, onStatus) {
+  const Z = await zx();
+  let r = await Z.readBarcodes(file, BC_OPTS);
+  if (!r.length) { // zweiter Versuch: verkleinert und kontrastverstärkt
+    const img = await fileToImg(file); const c = imgToCanvas(img, 1800); const x = c.getContext('2d');
+    const d = x.getImageData(0, 0, c.width, c.height); const p = d.data;
+    for (let i = 0; i < p.length; i += 4) { const g = Math.max(0, Math.min(255, (.3 * p[i] + .59 * p[i + 1] + .11 * p[i + 2] - 128) * 1.6 + 128)); p[i] = p[i + 1] = p[i + 2] = g; }
+    r = await Z.readBarcodes(d, BC_OPTS);
+  }
+  if (r.length) return r[0].text;
+  return await isbnFromText(file, onStatus);
+}
 async function scanner() {
   const el = document.createElement('div'); el.className = 'scan';
   el.innerHTML = `<video playsinline muted autoplay></video><div class="frame2"></div>
     <div class="stop"><button class="ic" data-s="x" aria-label="Schließen">${I.x}</button><span>Barcode scannen</span><span style="width:44px"></span></div>
     <div class="hint" id="shint">Kamera wird gestartet …</div>
     <div class="sbot"><div class="log" id="slog"></div>
-      <label class="check" style="color:#fff;margin:0"><input type="checkbox" id="sbatch"> Mehrere Bücher hintereinander scannen</label>
-      <div class="row"><button class="btn grow" data-s="photo" style="background:rgba(255,255,255,.16);color:#fff">${I.camera} Foto vom Barcode</button><button class="btn grow" data-s="type" style="background:rgba(255,255,255,.16);color:#fff">${I.type} Eintippen</button></div></div>`;
+      <label class="check" style="color:#fff;margin:0;justify-content:center"><input type="checkbox" id="sbatch"> Mehrere Bücher hintereinander scannen</label>
+      <div class="row"><button class="btn grow" data-s="photo" style="background:rgba(255,255,255,.16);color:#fff">${I.camera} Foto</button><button class="btn grow" data-s="type" style="background:rgba(255,255,255,.16);color:#fff">${I.type} Eintippen</button></div></div>`;
   document.body.append(el); document.body.style.overflow = 'hidden';
   const hint = $('#shint', el), log = $('#slog', el), video = $('video', el);
-  let reader, last = '', lastT = 0, busy = false, added = 0, closed = false;
-  const stop = () => { closed = true; try { reader?.reset(); } catch (e) { } const s = video.srcObject; s?.getTracks?.().forEach(t => t.stop()); el.remove(); document.body.style.overflow = ''; if (added) refresh(); };
+  let stream, last = '', lastT = 0, busy = false, added = 0, closed = false, timer;
+  const stop = () => { closed = true; clearTimeout(timer); stream?.getTracks().forEach(t => t.stop()); el.remove(); document.body.style.overflow = ''; if (added) refresh(); };
   const handle = async code => {
     const isbn = toIsbn13(code);
     if (!isbn) { hint.textContent = 'Das ist kein ISBN-Barcode (978…)'; return; }
     if (isbn === last && Date.now() - lastT < 4000) return;
-    last = isbn; lastT = Date.now();
+    last = isbn; lastT = Date.now(); navigator.vibrate?.(30);
     if (!$('#sbatch', el).checked) { stop(); toast('Gefunden: ' + isbn); await addByIsbn(isbn); return; }
     busy = true; hint.textContent = 'Suche ' + isbn + ' …';
     const r = await addByIsbn(isbn, true);
     if (r?.dup) hint.textContent = `„${r.dup.title}“ hast du schon`;
-    else { added++; hint.textContent = `✓ ${r.b.title}`; log.insertAdjacentHTML('afterbegin', `<div>✓ ${esc(r.b.title)}${r.found ? '' : ' <i>(bitte ergänzen)</i>'}</div>`); }
+    else { added++; hint.textContent = `✓ ${r.b.title}`; log.insertAdjacentHTML('afterbegin', `<div>✓ ${esc(r.b.title)}${r.found ? '' : ' (bitte ergänzen)'}</div>`); }
     busy = false;
   };
   el.onclick = async e => {
@@ -497,27 +621,34 @@ async function scanner() {
     if (s === 'type') { stop(); isbnSheet(); }
     if (s === 'photo') {
       const f = await pickFile(); if (!f) return;
-      try {
-        const ZX = await loadScript('zxing.min.js', 'ZXing');
-        const r2 = new ZX.BrowserMultiFormatReader(hintsFor(ZX));
-        const img = await fileToImg(f); const c = imgToCanvas(img, 1600);
-        const res = await r2.decodeFromImageUrl(c.toDataURL('image/jpeg', .9)); await handle(res.getText());
-      } catch (err) { hint.textContent = 'Kein Barcode erkannt – näher ran und scharf stellen'; }
+      hint.textContent = 'Lese den Barcode …'; busy = true;
+      try { const code = await decodeFile(f, t => hint.textContent = t); busy = false; if (code) await handle(code); else hint.textContent = 'Keine ISBN gefunden – näher ran, scharf stellen, oder eintippen'; }
+      catch (err) { busy = false; hint.textContent = 'Erkennung nicht geladen – bist du online?'; }
     }
   };
+  // Live-Kamera: nur den Rahmen-Ausschnitt mehrmals pro Sekunde prüfen
+  const cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
+  const tick = async () => {
+    if (closed) return;
+    if (!busy && video.readyState >= 2 && video.videoWidth) {
+      const vw = video.videoWidth, vh = video.videoHeight, w = Math.round(vw * .9), h = Math.round(Math.min(vh * .5, w * .6));
+      cv.width = w; cv.height = h; cx.drawImage(video, (vw - w) / 2, (vh - h) / 2, w, h, 0, 0, w, h);
+      try { const r = await (await zx()).readBarcodes(cx.getImageData(0, 0, w, h), BC_OPTS); if (r.length && !closed) await handle(r[0].text); } catch (e) { }
+    }
+    timer = setTimeout(tick, 140);
+  };
   try {
-    const ZX = await loadScript('zxing.min.js', 'ZXing'); if (closed) return;
-    reader = new ZX.BrowserMultiFormatReader(hintsFor(ZX), 200);
-    await reader.decodeFromConstraints({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } } }, video, res => { if (res && !busy && !closed) handle(res.getText()); });
-    hint.textContent = 'ISBN-Barcode in den Rahmen halten';
+    const Z = zx();
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    if (closed) { stream.getTracks().forEach(t => t.stop()); return; }
+    const tr = stream.getVideoTracks()[0];
+    try { await tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) { }
+    video.srcObject = stream; await video.play().catch(() => { });
+    await Z;
+    hint.textContent = 'ISBN-Barcode in den Rahmen halten'; tick();
   } catch (err) {
-    hint.innerHTML = 'Kein Kamerazugriff.<br><span style="font-size:18px">Erlaube die Kamera in den Einstellungen – oder nutze die Knöpfe unten.</span>';
+    hint.innerHTML = err?.name === 'NotAllowedError' ? 'Kein Kamerazugriff.<br><span style="font-size:16px">Erlaube die Kamera in den iPhone-Einstellungen → Safari → Kamera – oder nutze die Knöpfe unten.</span>' : 'Kamera nicht verfügbar.<br><span style="font-size:16px">Mach ein Foto vom Barcode oder tippe die ISBN ein.</span>';
   }
-}
-function hintsFor(ZX) {
-  const h = new Map();
-  h.set(ZX.DecodeHintType.POSSIBLE_FORMATS, [ZX.BarcodeFormat.EAN_13, ZX.BarcodeFormat.EAN_8, ZX.BarcodeFormat.UPC_A]);
-  h.set(ZX.DecodeHintType.TRY_HARDER, true); return h;
 }
 
 /* ---------- Lesen, Verleih, Listen ---------- */
@@ -623,7 +754,7 @@ const THEMES = {
   Freundschaft: /\b(freund\w*|friend\w*)\b/g,
   Familie: /\b(mutter|vater|eltern|bruder|schwester\w*|familie\w*|sohn|tochter|mother|father|family)\b/g,
   Wahrheit: /\b(wahrheit\w*|wahr|luge\w*|lugen|truth|lie|lies)\b/g,
-  Macht: /\b(macht|machtig\w*|herrsch\w*|gewalt\w*|power\w*)\b/g,
+  Macht: /\b((die|der|seine[rn]?|ihre[rn]?|keine) macht|machtig\w*|herrsch\w*|gewalt\w*|power\w*)\b/g,
   'Krieg & Frieden': /\b(krieg\w*|frieden\w*|soldat\w*|kampf\w*|peace)\b/g,
   Natur: /\b(natur\w*|wald|walder|baum\w*|meer\w*|himmel\w*|wind\w*|regen\w*|sonne\w*|mond\w*|stern\w*|berg\w*|nature|sea|sky)\b/g,
   Kunst: /\b(kunst\w*|kunstler\w*|musik\w*|maler\w*|lied\w*|music)\b/g,
@@ -638,7 +769,7 @@ const THEMES = {
   'Sinn des Lebens': /\b(leben|lebens\w*|sinn\w*|life|meaning)\b/g,
   Humor: /\b(lach\w*|witz\w*|humor\w*|laugh\w*)\b/g,
 };
-const STOP = new Set('der die das dem den des ein eine einer eines einem einen und oder aber doch denn wenn dann als wie wo was wer ich du er sie es wir ihr mein dein sein ihre unser euer nicht kein keine noch schon auch nur sehr mehr immer nie alles alle jeder jede dieser diese dieses jener man sich mich dich ihn ihm uns euch hier dort heute damals wieder etwas nichts herr frau the and but for with that this what when there they their'.split(' '));
+const STOP = new Set('der die das dem den des ein eine einer eines einem einen und oder aber doch denn wenn dann als wie wo was wer ich du er sie es wir ihr mein dein sein ihre unser euer nicht kein keine noch schon auch nur sehr mehr immer nie alles alle jeder jede dieser diese dieses jener man sich mich dich ihn ihm uns euch hier dort heute damals wieder etwas nichts herr frau leute menschen mensch dinge ding sache sachen weise teil fall grund moment augenblick tage jahre mann frauen manner the and but for with that this what when there they their'.split(' '));
 function keywords(text, b) {
   const n = norm(text); const score = [];
   for (const [k, re] of Object.entries(THEMES)) { const m = n.match(re); if (m) score.push([k, m.length]); }
@@ -1074,7 +1205,8 @@ function exportCSV() {
 }
 async function backup() {
   const { apiKey, ...cfg } = S.cfg;
-  await saveFile(`yohaku-backup-${today()}.json`, JSON.stringify({ app: 'yohaku', v: 1, date: new Date().toISOString(), cfg, books: S.books, quotes: S.quotes }), 'application/json');
+  const ok = await saveFile(`yohaku-backup-${today()}.json`, JSON.stringify({ app: 'yohaku', v: 1, date: new Date().toISOString(), cfg, books: S.books, quotes: S.quotes }), 'application/json');
+  if (ok) { S.cfg.lastBackup = Date.now(); await saveCfg(); toast('Backup gesichert'); refresh(); }
 }
 async function restore() {
   const f = await pickFile('.json,application/json'); if (!f) return;
@@ -1108,11 +1240,11 @@ function vMore() {
     <h4 class="sh">Stempel</h4>
     <div class="legend">${Object.entries(SEALS).map(([k, [c, l]]) => `<div><span class="seal s-${k}"></span><span>${l}</span></div>`).join('')}</div>
     <h4 class="sh">Daten</h4>
-    <ul class="menu">${item('import', I.up, 'Bestand importieren (CSV)', 'Aus Excel, Numbers oder Goodreads')}${item('qimport', I.quote, 'Zitate importieren', 'Deine Zitatliste als Text oder CSV')}${item('export', I.down, 'Bücherliste exportieren (CSV)', 'Öffnet sich in Excel & Numbers')}
-      ${item('backup', I.down, 'Komplettes Backup sichern', 'Bücher, Zitate, Fotos – z. B. in iCloud Drive')}${item('restore', I.up, 'Backup wiederherstellen', '')}</ul>
+    <ul class="menu">${item('import', I.up, 'Bestand importieren (CSV)', 'Aus Excel, Numbers oder Goodreads')}${item('enrich', I.search, 'ISBN & Cover suchen', `${S.books.filter(b => !b.isbn || !b.cover).length} Bücher unvollständig`)}${item('qimport', I.quote, 'Zitate importieren', 'Deine Zitatliste als Text oder CSV')}${item('export', I.down, 'Bücherliste exportieren (CSV)', 'Öffnet sich in Excel & Numbers')}
+      ${item('backup', I.down, 'Komplettes Backup sichern', S.cfg.lastBackup ? `Zuletzt am ${new Date(S.cfg.lastBackup).toLocaleDateString('de-DE')}` : 'Noch nie gesichert – z. B. in iCloud Drive')}${item('restore', I.up, 'Backup wiederherstellen', '')}</ul>
     <h4 class="sh">Einstellungen</h4>
     <ul class="menu">${item('ai', I.spark, 'KI-Zitathilfe', S.cfg.apiKey ? 'Aktiv – Claude liest deine Zitate' : 'Optional, mit eigenem API-Schlüssel')}${item('install', I.home, 'Auf den Home-Bildschirm', 'So wird Yohaku zur App')}${item('wipe', I.trash, 'Alle Daten löschen', '')}</ul>
-    <p class="foot"><span class="seal s-yohaku"></span>Yohaku · 余白<br>Deine Daten bleiben auf diesem Gerät. Sichere ab und zu ein Backup.</p>`;
+    <p class="foot"><span class="seal s-yohaku"></span>Yohaku · 余白 · Version ${APP_VERSION}<br>Deine Daten bleiben auf diesem Gerät. Sichere ab und zu ein Backup.</p>`;
 }
 
 /* ---------- Aktionen ---------- */
@@ -1171,7 +1303,7 @@ const A = {
   listmenu: t => listMenu(t.dataset.v),
   'status-shelf': t => { S.filter = t.dataset.v; S.list = null; S.cat = null; S.q = ''; S.scroll.books = 0; go('books'); },
   opencat: t => { S.cat = t.dataset.v; S.list = null; S.filter = 'alle'; S.q = ''; S.scroll.books = 0; go('books'); },
-  import: () => importSheet(), qimport: () => quoteImportSheet(), export: () => S.books.length ? exportCSV() : toast('Noch keine Bücher zum Exportieren'),
+  import: () => importSheet(), qimport: () => quoteImportSheet(), enrich: () => enrichSheet(), export: () => S.books.length ? exportCSV() : toast('Noch keine Bücher zum Exportieren'),
   backup: () => backup(), restore: () => restore(), ai: () => aiSheet(),
   install: () => sheet(`${head('Auf den Home-Bildschirm')}<ol style="padding-left:20px;line-height:1.8"><li>Öffne Yohaku in <b>Safari</b>.</li><li>Tippe unten auf <b>Teilen</b> (Quadrat mit Pfeil).</li><li>Wähle <b>Zum Home-Bildschirm</b> und dann <b>Hinzufügen</b>.</li></ol><p class="muted">Danach startet Yohaku bildschirmfüllend wie eine App und funktioniert auch offline. Deine Bücher bleiben auf dem iPhone gespeichert.</p>`),
   wipe: async () => {
@@ -1203,7 +1335,11 @@ async function load() {
   if (window.YOHAKU_DEMO && !S.books.length) await window.YOHAKU_DEMO({ S, saveBook, saveQuote, newBook, keywords });
   navigator.storage?.persist?.().catch(() => { });
   render();
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    const had = !!navigator.serviceWorker.controller; let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !reloading) { reloading = true; location.reload(); } });
+    navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => { });
+  }
   window.__yohaku = { S, DB, saveBook, saveQuote, newBook, refresh, keywords, parseCSV, toIsbn13, parseQuoteText, parseQuoteCSV };
 })();
 }
