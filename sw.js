@@ -1,6 +1,6 @@
 /* Yohaku Service Worker: offline nutzbar, Updates werden beim nächsten Start übernommen.
    Deine Daten liegen in IndexedDB und werden hier nie angefasst. */
-const V = 'yohaku-1.6';
+const V = 'yohaku-1.7';
 const CORE = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png',
   'zxing-wasm.js', 'zxing_reader.wasm', 'paper.jpg', 'paper-dark.jpg', 'indigo.jpg', 'binding.png',
   'jost.woff2', 'garamond.woff2', 'garamond-italic.woff2', 'kanji.woff2',

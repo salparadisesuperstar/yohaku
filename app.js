@@ -14,7 +14,7 @@ const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u030
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const main = $('#main');
 
-const APP_VERSION = '1.6';
+const APP_VERSION = '1.7';
 const STATUS = { ungelesen: 'Ungelesen', lese: 'Lese gerade', gelesen: 'Gelesen', abgebrochen: 'Abgebrochen', wunsch: 'Wunschliste' };
 const SPINES = ['#23324d', '#3d4a3b', '#6b4a2e', '#7c3a2d', '#2e2b29', '#4b5c74', '#8a6d3b', '#33506b', '#5d6b52', '#6e5a4c'];
 
@@ -590,7 +590,7 @@ function editBook(b, isNew, note) {
     <form id="bf">
     <label for="f_title">Titel</label><input id="f_title" value="${esc(draft.title)}" required>
     <label for="f_author">Autor:in</label><input id="f_author" value="${esc(draft.author)}" autocomplete="off">
-    <label for="f_isbn">ISBN</label><div class="row"><input id="f_isbn" value="${esc(draft.isbn)}" inputmode="numeric" autocomplete="off"><button type="button" class="btn soft" id="f_fill" style="white-space:nowrap">Ausfüllen</button></div>
+    <label for="f_isbn">ISBN</label><div class="row"><input id="f_isbn" value="${esc(draft.isbn)}" inputmode="numeric" autocomplete="off"><button type="button" class="btn soft" id="f_scan" aria-label="ISBN scannen" style="padding:10px 14px">${I.barcode}</button><button type="button" class="btn soft" id="f_fill" style="white-space:nowrap">Ausfüllen</button></div>
     <div class="g3"><div><label for="f_pub">Verlag</label><input id="f_pub" value="${esc(draft.publisher)}"></div><div><label for="f_year">Jahr</label><input id="f_year" value="${esc(draft.year)}" inputmode="numeric"></div><div><label for="f_pages">Seiten</label><input id="f_pages" value="${esc(draft.pages)}" inputmode="numeric"></div></div>
     ${isNew ? `<label for="f_status">Status</label><select id="f_status">${Object.entries(STATUS).map(([k, l]) => `<option value="${k}" ${draft.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
     <button class="btn wide" style="margin-top:20px">${isNew ? 'Ins Regal stellen' : 'Speichern'}</button></form>`);
@@ -605,16 +605,29 @@ function editBook(b, isNew, note) {
       if (r?.cover) { draft.cover = r.cover; prev(); toast('Cover gefunden'); } else toast('Kein Cover gefunden – mach doch ein Foto');
     }
   });
-  $('#f_fill', sh).onclick = async () => {
+  // Daten zur ISBN laden. Ist es eine neue ISBN (andere Ausgabe), werden Verlag, Jahr, Seiten, Cover usw. ersetzt.
+  let filledFor = toIsbn13(b.isbn || '');
+  let filling = false;
+  const fill = async () => {
+    if (filling) return;
     const isbn = toIsbn13($('#f_isbn', sh).value); if (!isbn) return toast('Die ISBN scheint nicht gültig zu sein');
-    toast('Suche …'); const r = await lookup(isbn); if (!r) return toast('Leider nichts gefunden');
-    const set = (id, v) => { const el = $('#' + id, sh); if (v && (!el.value || confirmFill)) el.value = v; };
-    const confirmFill = !$('#f_title', sh).value;
-    set('f_title', r.title); set('f_author', r.author); set('f_pub', r.publisher); set('f_year', r.year); set('f_pages', r.pages);
+    const changed = isbn !== filledFor;
+    filling = true; toast('Suche …'); let r; try { r = await lookup(isbn); } finally { filling = false; } if (!sh.isConnected) return;
     $('#f_isbn', sh).value = isbn;
-    if (r.cover && !draft.cover) draft.cover = r.cover; if (r.desc && !draft.desc) draft.desc = r.desc; if (r.cats?.length && !draft.cats.length) draft.cats = r.cats;
-    prev(); toast('Daten übernommen');
+    if (!r) { filledFor = isbn; return toast(changed ? 'Zu dieser ISBN nichts gefunden – Angaben bitte selbst anpassen' : 'Leider nichts gefunden'); }
+    const replace = changed || !$('#f_title', sh).value;
+    const keep = id => id === 'f_title' || id === 'f_author';   // Titel/Autor nie leeren
+    const set = (id, v) => { const el = $('#' + id, sh); v = v ? String(v) : ''; if (replace ? (v || !keep(id)) : (v && !el.value)) el.value = v; };
+    set('f_title', r.title); set('f_author', r.author); set('f_pub', r.publisher); set('f_year', r.year); set('f_pages', r.pages);
+    const ownPhoto = /^data:/.test(draft.cover || '');
+    if (r.cover && (!draft.cover || (replace && !ownPhoto))) draft.cover = r.cover;
+    if (r.desc && (!draft.desc || replace)) draft.desc = r.desc;
+    if (r.cats?.length && !(draft.cats || []).length) draft.cats = r.cats;
+    filledFor = isbn; prev(); toast(changed && b.isbn ? 'Angaben zur neuen ISBN übernommen' : 'Daten übernommen');
   };
+  $('#f_fill', sh).onclick = () => fill();
+  $('#f_isbn', sh).addEventListener('change', () => { const i = toIsbn13($('#f_isbn', sh).value); if (i && i !== filledFor) fill(); });
+  $('#f_scan', sh).onclick = () => scanner(isbn => { $('#f_isbn', sh).value = isbn; fill(); });
   $('#bf', sh).onsubmit = async e => {
     e.preventDefault();
     const t = $('#f_title', sh).value.trim(); if (!t) return toast('Ein Titel wäre schön');
@@ -695,23 +708,25 @@ async function decodeFile(file, onStatus) {
   if (r.length) return r[0].text;
   return await isbnFromText(file, onStatus);
 }
-async function scanner() {
+async function scanner(onCode) {
   const el = document.createElement('div'); el.className = 'scan';
   el.innerHTML = `<video playsinline muted autoplay></video><div class="frame2"></div>
     <div class="stop"><button class="ic" data-s="x" aria-label="Schließen">${I.x}</button><span>Barcode scannen</span><span style="width:44px"></span></div>
     <div class="hint" id="shint">Kamera wird gestartet …</div>
     <div class="sbot"><div class="log" id="slog"></div>
-      <label class="check" style="color:#fff;margin:0;justify-content:center"><input type="checkbox" id="sbatch"> Mehrere Bücher hintereinander scannen</label>
+      ${onCode ? '' : '<label class="check" style="color:#fff;margin:0;justify-content:center"><input type="checkbox" id="sbatch"> Mehrere Bücher hintereinander scannen</label>'}
       <div class="row"><button class="btn grow" data-s="photo" style="background:rgba(255,255,255,.16);color:#fff">${I.camera} Foto</button><button class="btn grow" data-s="type" style="background:rgba(255,255,255,.16);color:#fff">${I.type} Eintippen</button></div></div>`;
   document.body.append(el); document.body.style.overflow = 'hidden';
   const hint = $('#shint', el), log = $('#slog', el), video = $('video', el);
   let stream, last = '', lastT = 0, busy = false, added = 0, closed = false, timer;
-  const stop = () => { closed = true; clearTimeout(timer); stream?.getTracks().forEach(t => t.stop()); el.remove(); document.body.style.overflow = ''; if (added) refresh(); };
+  const ov = document.body.style.overflow;
+  const stop = () => { closed = true; clearTimeout(timer); stream?.getTracks().forEach(t => t.stop()); el.remove(); document.body.style.overflow = onCode ? ov : ''; if (added) refresh(); };
   const handle = async code => {
     const isbn = toIsbn13(code);
     if (!isbn) { hint.textContent = 'Das ist kein ISBN-Barcode (978…)'; return; }
     if (isbn === last && Date.now() - lastT < 4000) return;
     last = isbn; lastT = Date.now(); navigator.vibrate?.(30);
+    if (onCode) { stop(); onCode(isbn); return; }
     if (!$('#sbatch', el).checked) { stop(); toast('Gefunden: ' + isbn); await addByIsbn(isbn); return; }
     busy = true; hint.textContent = 'Suche ' + isbn + ' …';
     const r = await addByIsbn(isbn, true);
@@ -722,7 +737,7 @@ async function scanner() {
   el.onclick = async e => {
     const s = e.target.closest('[data-s]')?.dataset.s; if (!s) return;
     if (s === 'x') stop();
-    if (s === 'type') { stop(); isbnSheet(); }
+    if (s === 'type') { stop(); if (!onCode) isbnSheet(); else $('#f_isbn')?.focus(); }
     if (s === 'photo') {
       const f = await pickFile(); if (!f) return;
       hint.textContent = 'Lese den Barcode …'; busy = true;
