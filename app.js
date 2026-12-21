@@ -14,7 +14,7 @@ const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u030
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const main = $('#main');
 
-const APP_VERSION = '1.7';
+const APP_VERSION = '1.8';
 const STATUS = { ungelesen: 'Ungelesen', lese: 'Lese gerade', gelesen: 'Gelesen', abgebrochen: 'Abgebrochen', wunsch: 'Wunschliste' };
 const SPINES = ['#23324d', '#3d4a3b', '#6b4a2e', '#7c3a2d', '#2e2b29', '#4b5c74', '#8a6d3b', '#33506b', '#5d6b52', '#6e5a4c'];
 
@@ -25,6 +25,7 @@ const I = {
   plus: sv('<path d="M12 5v14M5 12h14"/>'),
   back: sv('<path d="m15 5-7 7 7 7"/>'),
   share: sv('<path d="M12 3v12M7.5 7.5 12 3l4.5 4.5"/><path d="M6 11H5v9h14v-9h-1"/>'),
+  diary: sv('<path d="M6 3.5h11a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1H6z"/><path d="M9 3.5v17"/><path d="m11.5 11 2 2 3.5-4"/>'),
   camera: sv('<path d="M4 8h3l2-2.5h6L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'),
   book: sv('<path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3"/><path d="M15 3v7l-2-1.5L11 10V3"/>'),
   quote: sv('<path d="M5 18c2.5-1 4-3 4-6.5V7H4.5v5H9M15 18c2.5-1 4-3 4-6.5V7h-4.5v5H19"/>'),
@@ -78,7 +79,7 @@ const DB = {
 const S = {
   books: [], quotes: [],
   cfg: { lists: ['Lieblingsbücher'], apiKey: '', model: 'claude-haiku-5-5', hideInstall: false },
-  view: 'books', bookId: null, q: '', filter: 'alle', sort: 'added', list: null, cat: null, qq: '', kw: null, scroll: {},
+  view: 'books', bookId: null, q: '', filter: 'alle', sort: 'rating', stars: '', year: null, qused: 'all', list: null, cat: null, qq: '', kw: null, scroll: {},
 };
 const saveCfg = () => DB.put('meta', { k: 'cfg', v: S.cfg });
 const book = id => S.books.find(b => b.id === id);
@@ -93,8 +94,19 @@ function newBook(d = {}) {
     cats: d.cats || [], lists: d.lists || [], reads: d.reads || [], loans: d.loans || [], notes: d.notes || '',
   };
 }
-async function saveBook(b) { if (!book(b.id)) S.books.push(b); await DB.put('books', b); }
-async function saveQuote(q) { if (!S.quotes.find(x => x.id === q.id)) S.quotes.push(q); await DB.put('quotes', q); }
+async function saveBook(b) { if (b.author) b.author = fixAuthor(b.author); if (!book(b.id)) S.books.push(b); await DB.put('books', b); }
+async function saveQuote(q) { if (q.author) q.author = fixAuthor(q.author); if (!S.quotes.find(x => x.id === q.id)) S.quotes.push(q); await DB.put('quotes', q); }
+/* Autorennamen: „Nachname, Vorname“ → „Vorname Nachname“, Leerzeichen säubern.
+   Mehrere Autor:innen („Haruki Murakami, Ursula Gräfe“) bleiben unangetastet. */
+function fixAuthor(a) {
+  a = String(a || '').replace(/\s+/g, ' ').replace(/\s*,\s*(?=\p{L})/gu, ', ').trim();
+  const p = a.split(', ');
+  if (p.length === 2 && !/[;&]| und /.test(a)) {
+    const w0 = p[0].split(' ').length, w1 = p[1].split(' ').length;
+    if ((w0 === 1 || w1 === 1) && w0 <= 3 && w1 <= 3 && /^\p{Lu}/u.test(p[1])) a = p[1] + ' ' + p[0];
+  }
+  return a;
+}
 
 /* ---------- UI-Bausteine ---------- */
 function coverHTML(b, extra = '', corners = true) {
@@ -476,13 +488,16 @@ function vBooks() {
       (S.books.length >= 5 && !window.YOHAKU_DEMO && (bd === null || bd >= 14) ? `<p class="note">Letztes Backup: ${bd === null ? 'noch keins' : `vor ${bd} Tagen`} · <button class="linkbtn" data-act="backup">jetzt sichern</button></p>` : '');
   })()}
   ${!standalone && ios && !S.cfg.hideInstall && !window.YOHAKU_DEMO ? `<div class="example" style="margin:14px 0 0;font:14px var(--sans)"><div class="row"><div class="grow"><b>Tipp:</b> Tippe in Safari auf <b>Teilen</b> → <b>Zum Home-Bildschirm</b>, dann startet Yohaku wie eine App.</div><button class="ic" data-act="hideinstall" aria-label="Ausblenden">${I.x}</button></div></div>` : ''}
-  <div class="bar"><div class="search">${I.search}<input id="q" type="search" placeholder="Titel, Autor, ISBN, Kategorie …" value="${esc(S.q)}" autocomplete="off" enterkeyhint="search" aria-label="Bücher durchsuchen"></div>
+  <div class="bar"><div class="search">${I.search}<input id="q" type="search" placeholder="Titel, Autor, ISBN, Kategorie …" value="${esc(S.q)}" autocomplete="off" enterkeyhint="search" aria-label="Bücher durchsuchen"><button class="sclr" data-act="sclr" aria-label="Suche leeren">${I.x}</button></div>
     <div class="chips" id="fchips"></div></div>
-  <div class="listhead"><span id="cnt"></span><button class="linkbtn" data-act="selstart" style="margin-left:auto;margin-right:8px">Auswählen</button>
-    <select id="sort" aria-label="Sortierung">${[['added', 'Zuletzt hinzugefügt'], ['title', 'Titel A–Z'], ['author', 'Autor A–Z'], ['rating', 'Bewertung'], ['year', 'Erscheinungsjahr']].map(([k, l]) => `<option value="${k}" ${S.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+  <div class="listhead"><span id="cnt"></span><button class="linkbtn" data-act="selstart" style="margin-left:auto;margin-right:4px">Auswählen</button>
+    <select id="stars" aria-label="Nach Sternen filtern" class="${S.stars ? 'on' : ''}">${[['', '★ alle'], ['5', '5 ★'], ['4', 'ab 4 ★'], ['3', 'ab 3 ★'], ['2', 'ab 2 ★'], ['1', 'ab 1 ★'], ['0', 'ohne ★']].map(([k, l]) => `<option value="${k}" ${S.stars === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    <select id="sort" aria-label="Sortierung">${[['rating', 'Bewertung'], ['added', 'Neueste zuerst'], ['title', 'Titel A–Z'], ['author', 'Autor A–Z'], ['year', 'Erscheinungsjahr'], ['read', 'Zuletzt gelesen']].map(([k, l]) => `<option value="${k}" ${S.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
   <ul class="books" id="bklist"></ul>`;
-  $('#q').oninput = e => { S.q = e.target.value; drawBooks(); };
-  $('#sort').onchange = e => { S.sort = e.target.value; drawBooks(); };
+  $('#q').oninput = e => { S.q = e.target.value; e.target.parentNode.classList.toggle('has', !!S.q); drawBooks(); };
+  $('#q').parentNode.classList.toggle('has', !!S.q);
+  $('#sort').onchange = e => { S.sort = S.cfg.sort = e.target.value; saveCfg(); drawBooks(); };
+  $('#stars').onchange = e => { S.stars = e.target.value; e.target.classList.toggle('on', !!S.stars); drawBooks(); };
   drawBooks();
 }
 function filtered() {
@@ -493,6 +508,8 @@ function filtered() {
     else if (S.filter !== 'alle' && b.status !== S.filter) return false;
     if (S.list && !(b.lists || []).includes(S.list)) return false;
     if (S.cat && !(b.cats || []).some(c => c === S.cat || c.startsWith(S.cat + ' / '))) return false;
+    if (S.stars === '0' ? b.rating : S.stars && (b.rating || 0) < +S.stars) return false;
+    if (S.year && !readYears(b).includes(S.year)) return false;
     if (words.length) { const h = norm([b.title, b.author, b.isbn, b.publisher, b.year, (b.cats || []).join(' '), (b.lists || []).join(' '), curLoan(b)?.to].join(' ')); return words.every(w => h.includes(w)); }
     return true;
   });
@@ -500,9 +517,12 @@ function filtered() {
   const sorters = {
     added: (x, y) => y.added - x.added, title: (x, y) => cmp(x.title, y.title), author: (x, y) => cmp(lastName(x.author), lastName(y.author)) || cmp(x.title, y.title),
     rating: (x, y) => (y.rating || 0) - (x.rating || 0) || cmp(x.title, y.title), year: (x, y) => (+y.year || 0) - (+x.year || 0),
+    read: (x, y) => lastRead(y).localeCompare(lastRead(x)) || cmp(x.title, y.title),
   };
   return a.sort(sorters[S.sort]);
 }
+const readYears = b => [...new Set((b.reads || []).map(r => (r.end || '').slice(0, 4)).filter(Boolean))];
+const lastRead = b => (b.reads || []).map(r => r.end || '').sort().pop() || '';
 function drawBooks() {
   const counts = { alle: S.books.length, verliehen: S.books.filter(curLoan).length };
   for (const k in STATUS) counts[k] = S.books.filter(b => b.status === k).length;
@@ -510,6 +530,7 @@ function drawBooks() {
   $('#fchips').innerHTML =
     (S.list ? `<button class="chip on tag" data-act="clrlist">${I.heart.replace('<svg', '<svg width="15" height="15"')} ${esc(S.list)} <span class="x">×</span></button>` : '') +
     (S.cat ? `<button class="chip on tag" data-act="clrcat">${esc(S.cat)} <span class="x">×</span></button>` : '') +
+    (S.year ? `<button class="chip on tag" data-act="clryear">Gelesen ${esc(S.year)} <span class="x">×</span></button>` : '') +
     f.filter(([k]) => k === 'alle' || counts[k]).map(([k, l]) => `<button class="chip ${S.filter === k ? 'on' : ''}" data-act="filter" data-v="${k}">${l} <span style="opacity:.6">${counts[k]}</span></button>`).join('');
   const list = filtered();
   $('#cnt').textContent = S.books.length ? `${list.length} ${list.length === 1 ? 'Buch' : 'Bücher'}` : '';
@@ -837,7 +858,10 @@ function vShelves() {
     ${lent.length ? shelf('Verliehen', lent, 'status-shelf', 'verliehen') : ''}
     ${wish.length ? shelf('Wunschliste', wish, 'status-shelf', 'wunsch') : ''}
     <h4 class="sh">Kategorien</h4>
-    ${parents.length ? parents.map(p => `<div style="margin-bottom:14px"><div class="cats"><button class="chip" data-act="opencat" data-v="${esc(p)}"><b>${esc(p)}</b> <span class="muted">${cnt(p)}</span></button>${cats.filter(c => c.startsWith(p + ' / ')).map(c => `<button class="chip tag" data-act="opencat" data-v="${esc(c)}">${esc(c.slice(p.length + 3))} <span class="muted">${cnt(c)}</span></button>`).join('')}</div></div>`).join('') : '<p class="muted">Kategorien vergibst du in der Buchansicht – z. B. „Sachbuch / Geschichte“.</p>'}`;
+    ${parents.length ? parents.map(p => `<div style="margin-bottom:14px"><div class="cats"><button class="chip" data-act="opencat" data-v="${esc(p)}"><b>${esc(p)}</b> <span class="muted">${cnt(p)}</span></button>${cats.filter(c => c.startsWith(p + ' / ')).map(c => `<button class="chip tag" data-act="opencat" data-v="${esc(c)}">${esc(c.slice(p.length + 3))} <span class="muted">${cnt(c)}</span></button>`).join('')}</div></div>`).join('') : '<p class="muted">Kategorien vergibst du in der Buchansicht – z. B. „Sachbuch / Geschichte“.</p>'}
+    <h4 class="sh">Lesejahre</h4>
+    ${(() => { const cy = String(new Date().getFullYear()); const ys = [...new Set([cy, ...S.books.flatMap(readYears)])].sort().reverse();
+      return ys.map(y => { const bs = S.books.filter(b => readYears(b).includes(y)).sort((a, b) => lastRead(b).localeCompare(lastRead(a))); return shelf('Gelesen ' + y, bs, 'openyear', y); }).join(''); })()}`;
 }
 function listMenu(l) {
   const sh = sheet(`${head(esc(l))}<div class="big one">
@@ -1058,17 +1082,22 @@ function quoteFlow(bookId, existing) {
 /* ---------- Ansicht: Zitate ---------- */
 function vQuotes() {
   main.innerHTML = `${band('Zitate', S.quotes.length ? `${S.quotes.length} gesammelte Stellen` : 'deine Lieblingsstellen', '言葉', `<button class="ic" data-act="addquote" aria-label="Zitat erfassen">${I.camera}</button><button class="ic" data-act="qimport" aria-label="Zitate importieren">${I.up}</button>`)}
-    <div class="bar"><div class="search">${I.search}<input id="qq" type="search" placeholder="Zitat, Buch, Autor, Schlagwort …" value="${esc(S.qq)}" autocomplete="off" aria-label="Zitate durchsuchen"></div><div class="chips" id="kwchips"></div></div>
+    <div class="bar"><div class="search">${I.search}<input id="qq" type="search" placeholder="Zitat, Buch, Autor, Schlagwort …" value="${esc(S.qq)}" autocomplete="off" aria-label="Zitate durchsuchen"><button class="sclr" data-act="sclr" aria-label="Suche leeren">${I.x}</button></div><div class="chips" id="ufchips"></div><div class="chips" id="kwchips"></div></div>
     <div class="qgrid" id="qlist"></div>`;
-  $('#qq').oninput = e => { S.qq = e.target.value; drawQuotes(); };
+  $('#qq').oninput = e => { S.qq = e.target.value; e.target.parentNode.classList.toggle('has', !!S.qq); drawQuotes(); };
+  $('#qq').parentNode.classList.toggle('has', !!S.qq);
   drawQuotes();
 }
 function drawQuotes() {
   const kc = {}; S.quotes.forEach(q => (q.keywords || []).forEach(k => kc[k] = (kc[k] || 0) + 1));
   const top = Object.entries(kc).sort((a, b) => b[1] - a[1]).slice(0, 24);
   $('#kwchips').innerHTML = (S.kw && !kc[S.kw] ? `<button class="chip on" data-act="kw" data-v="${esc(S.kw)}">#${esc(S.kw)} ×</button>` : '') + top.map(([k, n]) => `<button class="chip ${S.kw === k ? 'on' : ''}" data-act="kw" data-v="${esc(k)}" >#${esc(k)} <span class="n">${n}</span></button>`).join('');
+  const nu = S.quotes.filter(q => q.used).length;
+  $('#ufchips').innerHTML = S.quotes.length ? [['all', 'Alle', S.quotes.length], ['free', 'Noch frei', S.quotes.length - nu], ['used', 'Im Tagebuch', nu]].map(([k, l, n]) => `<button class="chip ${S.qused === k ? 'on' : ''}" data-act="qfilt" data-v="${k}">${l} <span style="opacity:.6">${n}</span></button>`).join('')
+    + (nu ? '' : `<button class="chip tag" data-act="diary">Abgleich mit Notizen</button>`) : '';
   const w = norm(S.qq).split(/\s+/).filter(Boolean);
   const list = S.quotes.filter(q => {
+    if (S.qused === 'free' && q.used || S.qused === 'used' && !q.used) return false;
     if (S.kw && !(q.keywords || []).includes(S.kw)) return false;
     if (!w.length) return true; const { author, title } = srcOf(q);
     const h = norm([q.text, title, author, (q.keywords || []).join(' ')].join(' ')); return w.every(x => h.includes(x));
@@ -1077,11 +1106,11 @@ function drawQuotes() {
   if (!list.length) { $('#qlist').innerHTML = `<div class="empty"><span class="t">Nichts gefunden.</span></div>`; return; }
   $('#qlist').innerHTML = list.map(q => {
     const { b, author, title } = srcOf(q);
-    return `<article class="qcard"><blockquote>${esc(q.text)}</blockquote>
+    return `<article class="qcard${q.used ? ' used' : ''}">${q.used ? '<span class="usedmark">Im Tagebuch</span>' : ''}<blockquote>${esc(q.text)}</blockquote>
       <div class="src" ${b ? `data-act="open" data-id="${b.id}" role="link"` : ''}>— ${esc(author || 'Unbekannt')}${title ? `, <i>${esc(title)}</i>` : ''}${q.page ? `, S. ${esc(q.page)}` : ''}</div>
       <div class="kw">${(q.keywords || []).map(k => `<span>#${esc(k)}</span>`).join('')}</div>
       ${q.crop ? `<div class="orig hidden">${frameHTML(`<img src="${q.crop}" alt="Originalstelle">`)}</div>` : ''}
-      <div class="qa">${q.crop ? `<button class="ic" data-act="qorig" aria-label="Originalfoto zeigen">${I.image}</button>` : ''}<button class="ic" data-act="qshare" data-id="${q.id}" aria-label="Teilen">${I.share}</button><button class="ic" data-act="qedit" data-id="${q.id}" aria-label="Bearbeiten">${I.edit}</button><button class="ic" data-act="qdel" data-id="${q.id}" aria-label="Löschen">${I.trash}</button></div></article>`;
+      <div class="qa">${q.crop ? `<button class="ic" data-act="qorig" aria-label="Originalfoto zeigen">${I.image}</button>` : ''}<button class="ic ${q.used ? 'on' : ''}" data-act="qused" data-id="${q.id}" aria-label="${q.used ? 'Im Tagebuch – wieder freigeben' : 'Als im Tagebuch benutzt markieren'}">${I.diary}</button><button class="ic" data-act="qshare" data-id="${q.id}" aria-label="Teilen">${I.share}</button><button class="ic" data-act="qedit" data-id="${q.id}" aria-label="Bearbeiten">${I.edit}</button><button class="ic" data-act="qdel" data-id="${q.id}" aria-label="Löschen">${I.trash}</button></div></article>`;
   }).join('');
 }
 function srcOf(q) { const b = book(q.bookId); return { b, author: b?.author || q.author || '', title: b?.title || q.title || '' }; }
@@ -1356,14 +1385,169 @@ function vMore() {
   const item = (act, ic, t, s) => `<li><button data-act="${act}">${ic}<span class="grow">${t}${s ? `<small>${s}</small>` : ''}</span></button></li>`;
   main.innerHTML = `${band('Mehr', 'Statistik &amp; Daten', '記録')}
     <div class="stats">${stats.map(([n, l]) => `<div class="stat"><b>${n}</b><span>${l}</span></div>`).join('')}</div>
+    <details class="ana" id="ana"><summary>Analyse<small>Lesen im Zeitverlauf</small></summary>${analysisHTML()}</details>
     <h4 class="sh">Stempel</h4>
     <div class="legend">${Object.entries(SEALS).map(([k, [c, l]]) => `<div><span class="seal s-${k}"></span><span>${l}</span></div>`).join('')}</div>
     <h4 class="sh">Daten</h4>
-    <ul class="menu">${item('import', I.up, 'Bestand importieren (CSV)', 'Aus Excel, Numbers oder Goodreads')}${item('enrich', I.search, 'ISBN & Cover suchen', `${S.books.filter(b => !b.isbn || !b.cover).length} Bücher unvollständig`)}${item('qimport', I.quote, 'Zitate importieren', 'Deine Zitatliste als Text oder CSV')}${item('export', I.down, 'Bücherliste exportieren (CSV)', 'Öffnet sich in Excel & Numbers')}
+    <ul class="menu">${item('import', I.up, 'Bestand importieren (CSV)', 'Aus Excel, Numbers oder Goodreads')}${item('enrich', I.search, 'ISBN & Cover suchen', `${S.books.filter(b => !b.isbn || !b.cover).length} Bücher unvollständig`)}${item('qimport', I.quote, 'Zitate importieren', 'Deine Zitatliste als Text oder CSV')}${item('export', I.down, 'Bücherliste exportieren (CSV)', 'Für Excel, Numbers, Google Sheets & andere Apps')}${item('listexport', I.down, 'Bücherliste als Dokument', 'Schön formatiert – zum Lesen, Drucken oder als PDF')}${item('authors', I.edit, 'Autorennamen vereinheitlichen', 'Schreibweisen & Reihenfolge angleichen')}${item('diary', I.diary, 'Tagebuch-Abgleich', 'Benutzte Zitate aus einer Notizliste übernehmen')}
       ${item('backup', I.down, 'Komplettes Backup sichern', S.cfg.lastBackup ? `Zuletzt am ${new Date(S.cfg.lastBackup).toLocaleDateString('de-DE')}` : 'Noch nie gesichert – z. B. in iCloud Drive')}${item('restore', I.up, 'Backup wiederherstellen', '')}</ul>
     <h4 class="sh">Einstellungen</h4>
     <ul class="menu">${item('ai', I.spark, 'KI-Zitathilfe', S.cfg.apiKey ? 'Aktiv – Claude liest deine Zitate' : 'Optional, mit eigenem API-Schlüssel')}${item('conntest', I.spark, 'Verbindung prüfen', 'Welche Suchdienste antworten?')}${item('install', I.home, 'Auf den Home-Bildschirm', 'So wird Yohaku zur App')}${item('wipe', I.trash, 'Alle Daten löschen', '')}</ul>
     <p class="foot"><span class="seal s-yohaku"></span>Yohaku · 余白 · Version ${APP_VERSION}<br>Deine Daten bleiben auf diesem Gerät. Sichere ab und zu ein Backup.</p>`;
+}
+
+/* ---------- Analyse ---------- */
+function analysisHTML() {
+  const fmt = n => Math.round(n).toLocaleString('de-DE');
+  const reads = S.books.flatMap(b => (b.reads || []).filter(r => r.end).map(r => ({ b, y: r.end.slice(0, 4), r })));
+  const cy = new Date().getFullYear();
+  const y0 = Math.min(cy - 4, ...reads.map(x => +x.y).filter(Boolean));
+  const years = []; for (let y = cy; y >= Math.max(y0, cy - 14); y--) years.push(String(y));
+  const per = years.map(y => { const rs = reads.filter(x => x.y === y); return { y, n: rs.length, p: rs.reduce((s, x) => s + (+x.b.pages || 0), 0) }; });
+  const maxN = Math.max(1, ...per.map(x => x.n)), maxP = Math.max(1, ...per.map(x => x.p));
+  const bars = (key, max, f) => `<div class="bars">${per.map(x => `<div class="br"><span class="yl">${x.y}</span><span class="bt"><i style="width:${x[key] / max * 100}%"></i></span><b>${f(x[key])}</b></div>`).join('')}</div>`;
+  const reread = S.books.filter(b => (b.reads || []).length > 1).sort((a, b) => b.reads.length - a.reads.length).slice(0, 10);
+  const count = arr => Object.entries(arr.reduce((m, k) => (k && (m[k] = (m[k] || 0) + 1), m), {})).sort((a, b) => b[1] - a[1]);
+  const readBooks = S.books.filter(b => b.status === 'gelesen' || (b.reads || []).some(r => r.end));
+  const topA = count(readBooks.map(b => b.author)).slice(0, 8);
+  const topAll = count(S.books.map(b => b.author)).slice(0, 8);
+  const topC = count(S.books.flatMap(b => (b.cats || []).map(c => c.split(' / ')[0]))).slice(0, 8);
+  const rated = S.books.filter(b => b.rating);
+  const dist = [5, 4, 3, 2, 1].map(n => [n, S.books.filter(b => b.rating === n).length]); const maxD = Math.max(1, ...dist.map(d => d[1]));
+  const durs = reads.filter(x => x.r.start).map(x => (new Date(x.r.end) - new Date(x.r.start)) / 864e5).filter(d => d >= 0 && d < 400);
+  const qa = count(S.quotes.map(q => srcOf(q).author)).slice(0, 6);
+  const list = (rows, unit) => rows.length ? `<ol class="rank">${rows.map(([k, n]) => `<li><span class="grow">${esc(k)}</span><b>${n}${unit ? ' ' + unit : ''}</b></li>`).join('')}</ol>` : '<p class="muted center">Noch zu wenig Daten.</p>';
+  const tot = per.reduce((s, x) => s + x.n, 0);
+  return `<div class="anab">
+    <div class="stats">${[[reads.length, 'Lesungen gesamt'], [fmt(reads.reduce((s, x) => s + (+x.b.pages || 0), 0)), 'Seiten gesamt'], [rated.length ? (rated.reduce((s, b) => s + b.rating, 0) / rated.length).toFixed(1).replace('.', ',') + ' ★' : '–', 'Ø Bewertung'],
+      [tot ? (tot / per.filter(x => x.n).length || 0).toFixed(1).replace('.', ',') : '–', 'Ø Bücher / Jahr'], [durs.length ? fmt(durs.reduce((a, b) => a + b, 0) / durs.length) : '–', 'Ø Tage / Buch'], [S.quotes.filter(q => q.used).length + ' / ' + S.quotes.length, 'Zitate im Tagebuch']].map(([n, l]) => `<div class="stat"><b>${n}</b><span>${l}</span></div>`).join('')}</div>
+    <h5>Gelesene Bücher pro Jahr</h5>${bars('n', maxN, n => n)}
+    <h5>Gelesene Seiten pro Jahr</h5>${bars('p', maxP, fmt)}
+    ${reads.length < S.books.filter(b => b.status === 'gelesen').length ? `<p class="muted" style="font-size:13px;text-align:center">${S.books.filter(b => b.status === 'gelesen' && !(b.reads || []).some(r => r.end)).length} gelesene Bücher haben kein Datum und fehlen hier.</p>` : ''}
+    <h5>Am häufigsten gelesen</h5>${reread.length ? `<ol class="rank">${reread.map(b => `<li data-act="open" data-id="${b.id}"><span class="grow"><i>${esc(b.title)}</i><small>${esc(b.author || '')}</small></span><b>${b.reads.length}×</b></li>`).join('')}</ol>` : '<p class="muted center">Noch kein Buch mehrfach gelesen – oder die Lesezeiten fehlen.</p>'}
+    <h5>Bewertungen</h5><div class="bars">${dist.map(([n, c]) => `<div class="br"><span class="yl">${'★'.repeat(n)}</span><span class="bt"><i style="width:${c / maxD * 100}%"></i></span><b>${c}</b></div>`).join('')}</div>
+    <h5>Meistgelesene Autor:innen</h5>${list(topA, '')}
+    <h5>Meiste Bücher im Regal</h5>${list(topAll, '')}
+    ${topC.length ? `<h5>Kategorien</h5>${list(topC, '')}` : ''}
+    ${qa.length ? `<h5>Meiste Zitate</h5>${list(qa, '')}` : ''}</div>`;
+}
+
+/* ---------- Bücherliste als Dokument ---------- */
+function exportList() {
+  const ln = a => (a || '').trim().split(' ').pop();
+  const by = {}; for (const b of S.books) (by[b.author || 'Ohne Angabe'] ||= []).push(b);
+  const authors = Object.keys(by).sort((x, y) => ln(x).localeCompare(ln(y), 'de') || x.localeCompare(y, 'de'));
+  const st = { gelesen: 'gelesen', lese: 'lese gerade', ungelesen: '', wunsch: 'Wunschliste', abgebrochen: 'abgebrochen' };
+  const row = b => { const rd = (b.reads || []).map(r => r.end).filter(Boolean).map(d => new Date(d).getFullYear()); const l = curLoan(b);
+    return `<li><span class="t">${esc(b.title || 'Ohne Titel')}</span>${b.year ? ` <span class="m">(${esc(b.year)})</span>` : ''}${b.rating ? ` <span class="s">${'★'.repeat(b.rating)}</span>` : ''}<span class="m">${[rd.length ? 'gelesen ' + [...new Set(rd)].join(', ') : st[b.status], l ? 'verliehen an ' + esc(l.to) : '', (b.lists || []).join(', ')].filter(Boolean).join(' · ')}</span></li>`; };
+  const html = `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Meine Bücher</title>
+<style>body{font:16px/1.45 Georgia,'Times New Roman',serif;color:#1c2333;max-width:760px;margin:0 auto;padding:40px 24px;background:#fbf8f1}
+h1{font-weight:400;font-size:34px;text-align:center;margin:0}.sub{text-align:center;color:#7a7466;font:13px/1.4 -apple-system,Helvetica,sans-serif;letter-spacing:.12em;text-transform:uppercase;margin:8px 0 36px}
+h2{font-size:15px;font-family:-apple-system,Helvetica,sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#2a3a6b;border-bottom:1px solid #d8d0bd;padding-bottom:4px;margin:26px 0 8px;break-after:avoid}
+ul{list-style:none;padding:0;margin:0}li{padding:3px 0;break-inside:avoid}.t{font-style:italic}.m{color:#7a7466;font-size:13px;font-family:-apple-system,Helvetica,sans-serif}li .m:last-child:not(:empty)::before{content:' — '}.s{color:#b3352a;font-size:13px;letter-spacing:1px}
+@media print{body{background:none;padding:0}@page{margin:18mm}}</style></head><body>
+<h1>Meine Bücher</h1><p class="sub">${S.books.length} Bücher · ${S.books.filter(b => b.status === 'gelesen').length} gelesen · Stand ${new Date().toLocaleDateString('de-DE')}</p>
+${authors.map(a => `<h2>${esc(a)}</h2><ul>${by[a].sort((x, y) => (x.title || '').localeCompare(y.title || '', 'de')).map(row).join('')}</ul>`).join('')}
+</body></html>`;
+  saveFile(`Meine Buecher ${today()}.html`, html, 'text/html');
+}
+
+/* ---------- Autorennamen vereinheitlichen ---------- */
+function lev(a, b) {
+  if (Math.abs(a.length - b.length) > 3) return 9;
+  let p = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) { const c = [i]; for (let j = 1; j <= b.length; j++) c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); p = c; }
+  return p[b.length];
+}
+function authorGroups() {
+  const cnt = {}, nb = {}, nq = {}; const add = (a, m) => { a = (a || '').trim(); if (a && !/^\?+$/.test(a)) { cnt[a] = (cnt[a] || 0) + (m === nb ? 3 : 1); m[a] = (m[a] || 0) + 1; } };
+  S.books.forEach(b => add(b.author, nb)); S.quotes.forEach(q => { if (!q.bookId) add(q.author, nq); });
+  const names = Object.keys(cnt); const toks = n => norm(fixAuthor(n)).replace(/[^a-z0-9 ]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+  const T = names.map(toks); const par = names.map((_, i) => i); const f = i => par[i] === i ? i : (par[i] = f(par[i]));
+  const compat = (x, y) => { // Vornamen passen zusammen: leer, Teilmenge oder Initialen
+    if (!x.length || !y.length) return true;
+    const [s, l] = x.length <= y.length ? [x, y] : [y, x];
+    if (s.every(t => l.includes(t))) return true;
+    if (s.length === l.length && s.every((t, i) => t === l[i] || (t.length === 1 && l[i][0] === t) || (l[i].length === 1 && t[0] === l[i]))) return true;
+    return false;
+  };
+  for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) {
+    const a = T[i], b = T[j]; if (!a.length || !b.length) continue;
+    const ka = a.join(' '), kb = b.join(' ');
+    let same = ka === kb || (Math.min(ka.length, kb.length) >= 9 && lev(ka, kb) <= 2) || (Math.min(ka.length, kb.length) >= 5 && lev(ka, kb) <= 1);
+    if (!same) { const la = a[a.length - 1], lb = b[b.length - 1];
+      if ((la === lb || (la.length >= 6 && lev(la, lb) <= 1)) && la.length >= 3 && compat(a.slice(0, -1), b.slice(0, -1))) same = true; }
+    if (same) par[f(i)] = f(j);
+  }
+  const g = {}; names.forEach((n, i) => (g[f(i)] ||= []).push(n));
+  return Object.values(g).map(vs => {
+    vs.sort((x, y) => cnt[y] - cnt[x] || (fixAuthor(y) === y) - (fixAuthor(x) === x) || y.length - x.length);
+    const best = fixAuthor(vs[0]);
+    return { vs, cnt, nb, nq, best };
+  }).filter(x => x.vs.length > 1 || x.best !== x.vs[0]).sort((a, b) => a.best.localeCompare(b.best, 'de'));
+}
+function authorSheet() {
+  const gs = authorGroups();
+  const sh = sheet(`${head('Autorennamen')}<p class="lead">Yohaku sucht unterschiedliche Schreibweisen und „Nachname, Vorname“. Neue Einträge werden ab jetzt automatisch als „Vorname Nachname“ gespeichert – diese Prüfung kannst du jederzeit wiederholen.</p>
+    ${gs.length ? `<p class="muted center" style="font-size:13px">${gs.length} Vorschläge · tippe eine Variante an oder schreib den Namen selbst</p><ul class="agrp">${gs.map((x, i) => `<li><label class="check" style="margin:0"><input type="checkbox" data-g="${i}" checked><input class="an" data-n="${i}" value="${esc(x.best)}"></label>
+      <div class="cats">${x.vs.map(v => `<button class="chip tag" data-pick="${i}" data-v="${esc(v)}">${esc(v)} <span class="muted">${[x.nb[v] && x.nb[v] + ' B.', x.nq[v] && x.nq[v] + ' Z.'].filter(Boolean).join(' ')}</span></button>`).join('')}</div></li>`).join('')}</ul>
+      <button class="btn wide" id="au_go">Übernehmen</button>` : '<p class="center" style="font:italic 19px var(--serif);margin:30px 0">Alles einheitlich. ✓</p>'}`, { full: gs.length > 4 });
+  sh.addEventListener('click', e => { const p = e.target.closest('[data-pick]'); if (p) $(`[data-n="${p.dataset.pick}"]`, sh).value = fixAuthor(p.dataset.v); });
+  $('#au_go', sh)?.addEventListener('click', async () => {
+    const map = {}; gs.forEach((x, i) => { if (!$(`[data-g="${i}"]`, sh).checked) return; const to = $(`[data-n="${i}"]`, sh).value.trim(); if (to) x.vs.forEach(v => map[v] = to); });
+    const cb = S.books.filter(b => map[(b.author || '').trim()] && map[b.author.trim()] !== b.author); cb.forEach(b => b.author = map[b.author.trim()]);
+    const cq = S.quotes.filter(q => map[(q.author || '').trim()] && map[q.author.trim()] !== q.author); cq.forEach(q => q.author = map[q.author.trim()]);
+    await DB.putMany('books', cb); await DB.putMany('quotes', cq);
+    closeSheet(); refresh(); toast(`${cb.length} Bücher und ${cq.length} Zitate angepasst`);
+  });
+}
+
+/* ---------- Tagebuch-Abgleich: abgehakte Zitate aus einer Notizliste ---------- */
+function parseChecklist(txt) {
+  const items = []; let cur = null;
+  for (const raw of txt.split(/\r?\n/)) {
+    const m = raw.match(/^\s*(?:[-*•]\s*)?(✓|✔|☑|✅|\[[xX]\]|◦|○|☐|⁃|\[ \])\s*(.*)$/);
+    if (m) { cur = { done: /✓|✔|☑|✅|\[[xX]\]/.test(m[1]), text: m[2].trim() }; items.push(cur); }
+    else if (cur && raw.trim()) cur.text += '\n' + raw.trim();
+  }
+  return items.filter(x => x.text.replace(/[.…\s]/g, '').length > 3);
+}
+const QK = new WeakMap();
+function matchQuote(text) {
+  const body = t => { const i = Math.max(t.lastIndexOf(' - '), t.lastIndexOf(' – ')); return i > 10 ? t.slice(0, i) : t; };
+  const k = s => norm(s).replace(/[^a-z0-9]+/g, ' ').trim();
+  const bg = s => { const o = new Set(); for (let i = 0; i < s.length - 1; i++) o.add(s.slice(i, i + 2)); return o; };
+  const t = k(body(text)); const tb = bg(t); let best = null, bs = 0;
+  for (const q of S.quotes) {
+    let c = QK.get(q); if (!c || c.t !== q.text) { const kk = k(q.text); c = { t: q.text, k: kk, b: bg(kk) }; QK.set(q, c); } const qk = c.k; if (!qk) continue;
+    if (Math.min(qk.length, t.length) > 14 && (qk.includes(t) || t.includes(qk))) return q;
+    const qb = c.b; let n = 0; for (const x of tb) if (qb.has(x)) n++;
+    const d = 2 * n / (tb.size + qb.size || 1); if (d > bs) { bs = d; best = q; }
+  }
+  return bs >= 0.8 ? best : null;
+}
+function diarySheet() {
+  const sh = sheet(`${head('Tagebuch-Abgleich')}<p class="lead">Füge deine Notizliste ein oder wähle die Textdatei. Abgehakte Zitate (✓) werden als „im Tagebuch“ markiert.</p>
+    <textarea id="dy_t" rows="6" placeholder="✓ Nichts bleibt, mein Herz … – Erich Kästner"></textarea>
+    <div class="row" style="margin-top:10px"><button class="btn ghost grow" id="dy_f">${I.up} Datei wählen</button><button class="btn grow" id="dy_go">Prüfen</button></div><div id="dy_r"></div>`, { full: true });
+  const run = () => {
+    const items = parseChecklist($('#dy_t', sh).value); const done = items.filter(x => x.done);
+    if (!items.length) return toast('Keine Häkchen-Liste erkannt');
+    const hits = [], miss = []; for (const x of done) { const q = matchQuote(x.text); q ? hits.push(q) : miss.push(x.text); }
+    const uniq = [...new Set(hits)]; const fav = uniq.filter(q => (q.keywords || []).includes('Favorit')).length;
+    $('#dy_r', sh).innerHTML = `<div class="stats" style="margin-top:18px">${[[items.length, 'Einträge'], [done.length, 'abgehakt'], [uniq.length, 'zugeordnet']].map(([n, l]) => `<div class="stat"><b>${n}</b><span>${l}</span></div>`).join('')}</div>
+      ${fav ? `<label class="check"><input type="checkbox" id="dy_fav" checked> Schlagwort „Favorit“ bei diesen ${fav} Zitaten entfernen <small class="muted" style="display:block">Beim ersten Import hatte ich deine Häkchen als „Favorit“ gedeutet.</small></label>` : ''}
+      ${uniq.length ? `<button class="btn wide" id="dy_ok" style="margin-top:14px">${uniq.length} Zitate als „im Tagebuch“ markieren</button>` : ''}
+      ${miss.length ? `<h4 class="sh">Nicht gefunden (${miss.length})</h4><ul class="qprev">${miss.map(m => `<li>${esc(m.slice(0, 160))}</li>`).join('')}</ul><p class="muted" style="font-size:13px">Diese Zitate sind (noch) nicht in Yohaku – importiere sie oder markiere sie später direkt am Zitat.</p>` : ''}`;
+    $('#dy_ok', sh)?.addEventListener('click', async () => {
+      const rmFav = $('#dy_fav', sh)?.checked; const d = today();
+      for (const q of uniq) { q.used ||= d; if (rmFav) q.keywords = (q.keywords || []).filter(k => k !== 'Favorit'); }
+      await DB.putMany('quotes', uniq);
+      closeSheet(); S.qused = 'used'; go('quotes'); toast(`${uniq.length} Zitate im Tagebuch`);
+    });
+  };
+  $('#dy_go', sh).onclick = run;
+  $('#dy_f', sh).onclick = async () => { const f = await pickFile('.txt,.md,text/plain'); if (!f) return; $('#dy_t', sh).value = await f.text(); run(); };
 }
 
 /* ---------- Mehrfachauswahl: Eigenschaften für viele Bücher zugleich ---------- */
@@ -1467,7 +1651,12 @@ const A = {
   back: () => go('books'),
   hideinstall: async () => { S.cfg.hideInstall = true; await saveCfg(); refresh(); },
   filter: t => { S.filter = t.dataset.v; drawBooks(); },
-  clrlist: () => { S.list = null; drawBooks(); }, clrcat: () => { S.cat = null; drawBooks(); },
+  clrlist: () => { S.list = null; drawBooks(); }, clrcat: () => { S.cat = null; drawBooks(); }, clryear: () => { S.year = null; drawBooks(); },
+  sclr: t => { const i = t.parentNode.querySelector('input'); i.value = ''; i.dispatchEvent(new Event('input')); i.focus(); },
+  openyear: t => { S.year = t.dataset.v; S.list = null; S.cat = null; S.filter = 'alle'; S.q = ''; S.stars = ''; S.scroll.books = 0; go('books'); },
+  qused: async t => { const q = S.quotes.find(x => x.id === t.dataset.id); q.used = q.used ? '' : today(); await saveQuote(q); toast(q.used ? 'Als „im Tagebuch“ markiert' : 'Wieder frei'); drawQuotes(); },
+  qfilt: t => { S.qused = t.dataset.v; drawQuotes(); },
+  diary: () => diarySheet(), authors: () => authorSheet(), listexport: () => S.books.length ? exportList() : toast('Noch keine Bücher'),
   rate: async t => { const b = book(S.bookId); const v = +t.dataset.v; b.rating = b.rating === v ? 0 : v; await saveBook(b); refresh(); },
   status: async t => {
     const b = book(S.bookId); const v = t.dataset.v; b.status = v; b.reads ||= [];
@@ -1508,10 +1697,10 @@ const A = {
   qshare: t => { const q = S.quotes.find(x => x.id === t.dataset.id); shareSheet('Zitat teilen', quoteText(q), `<button class="btn ghost" id="sh_x">${I.image} Als Bild</button>`, () => quoteImage(q)); },
   qedit: t => quoteFlow(null, S.quotes.find(x => x.id === t.dataset.id)),
   qdel: async t => { if (!(await ask('Dieses Zitat löschen?', 'Löschen', true))) return; S.quotes = S.quotes.filter(q => q.id !== t.dataset.id); await DB.del('quotes', t.dataset.id); drawQuotes(); },
-  openlist: (t, e) => { if (e.target.closest('[data-act="listmenu"]')) return; S.list = t.dataset.v; S.cat = null; S.filter = 'alle'; S.q = ''; S.scroll.books = 0; go('books'); },
+  openlist: (t, e) => { if (e.target.closest('[data-act="listmenu"]')) return; S.list = t.dataset.v; S.cat = null; S.year = null; S.filter = 'alle'; S.q = ''; S.scroll.books = 0; go('books'); },
   listmenu: t => listMenu(t.dataset.v),
-  'status-shelf': t => { S.filter = t.dataset.v; S.list = null; S.cat = null; S.q = ''; S.scroll.books = 0; go('books'); },
-  opencat: t => { S.cat = t.dataset.v; S.list = null; S.filter = 'alle'; S.q = ''; S.scroll.books = 0; go('books'); },
+  'status-shelf': t => { S.filter = t.dataset.v; S.list = null; S.cat = null; S.year = null; S.q = ''; S.scroll.books = 0; go('books'); },
+  opencat: t => { S.cat = t.dataset.v; S.list = null; S.year = null; S.filter = 'alle'; S.q = ''; S.scroll.books = 0; go('books'); },
   import: () => importSheet(), qimport: () => quoteImportSheet(), enrich: () => enrichSheet(), conntest: () => connTest(), export: () => S.books.length ? exportCSV() : toast('Noch keine Bücher zum Exportieren'),
   backup: () => backup(), restore: () => restore(), ai: () => aiSheet(),
   install: () => sheet(`${head('Auf den Home-Bildschirm')}<ol style="padding-left:20px;line-height:1.8"><li>Öffne Yohaku in <b>Safari</b>.</li><li>Tippe unten auf <b>Teilen</b> (Quadrat mit Pfeil).</li><li>Wähle <b>Zum Home-Bildschirm</b> und dann <b>Hinzufügen</b>.</li></ol><p class="muted">Danach startet Yohaku bildschirmfüllend wie eine App und funktioniert auch offline. Deine Bücher bleiben auf dem iPhone gespeichert.</p>`),
@@ -1531,6 +1720,7 @@ async function load() {
   const [books, quotes, meta] = await Promise.all([DB.all('books'), DB.all('quotes'), DB.all('meta')]);
   S.books = books; S.quotes = quotes;
   const cfg = meta.find(m => m.k === 'cfg'); if (cfg) S.cfg = { ...S.cfg, ...cfg.v };
+  S.sort = S.cfg.sort || 'rating';
 }
 (async () => {
   try { await DB.open(); await load(); } catch (e) {
